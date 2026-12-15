@@ -1,0 +1,139 @@
+"""Native event shapes and defensive decoding of legacy telemetry."""
+
+from dataclasses import dataclass
+from math import isfinite
+from pathlib import PurePosixPath
+import re
+from urllib.parse import quote
+
+NATIVE_PROFILES = {
+    "320 Radius": "320radius.cfg", "200 Radius": "200radius.cfg",
+    "320 Center": "320center.cfg", "200 Center": "200center.cfg",
+}
+QUERIES = ("getVersion", "getStlFiles", "getNetworkStatus", "checkCamera", "getMAC")
+INCOMING = (
+    *QUERIES, "statusUpdate", "temperature", "cmdResponse", "genericMessage",
+    "camOn", "camOff", "calibration", "calDone", "calAdjust",
+    "disablePrintFileUI", "enablePrintFileUI",
+)
+ACTIVE = frozenset({"Heating", "Slicing", "Printing", "Paused", "Cold paused", "Filament change"})
+PAUSED = frozenset({"Paused", "Cold paused", "Filament change"})
+
+
+def number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return result if isfinite(result) else None
+
+
+def label(value):
+    return value.strip()[:500] if isinstance(value, str) else ""
+
+
+def filename(value):
+    """Validate a basename; never trust paths provided by a printer."""
+    if (not isinstance(value, str) or not 1 <= len(value) <= 180
+            or not value.strip() or value in {".", ".."}
+            or any(char in value for char in '/\\:"<>|?*')
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise ValueError("Invalid printer filename")
+    return value
+
+
+def stl_name(value):
+    name = filename(value)
+    if PurePosixPath(name).suffix.lower() != ".stl":
+        raise ValueError("Native printing accepts STL files only")
+    return name
+
+
+def parse_files(data):
+    if not isinstance(data, list):
+        return None
+    names = []
+    for item in data[:5000]:
+        if isinstance(item, dict):
+            try:
+                names.append(filename(item.get("name")))
+            except ValueError:
+                continue
+    return tuple(dict.fromkeys(names))
+
+
+def parse_identity(data):
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return None
+    serial = label(data[0].get("serialNumber"))
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", serial):
+        return None
+    firmware = label(data[0].get("currentVersion"))
+    return serial, firmware
+
+
+@dataclass(frozen=True)
+class Telemetry:
+    code: int | None
+    progress: str
+    detail: str
+    file: str
+    current: float | None
+    target: float | None
+    elapsed: float | None
+    estimate: float | None
+    filament: float | None
+    fraction: float | None
+    raw: dict
+
+    @classmethod
+    def parse(cls, data):
+        if not isinstance(data, dict):
+            return None
+        code = number(data.get("status"))
+        code = int(code) if code is not None and code.is_integer() else None
+        if code is None:
+            return None
+        read = number(data.get("bytesRead"))
+        size = number(data.get("fileSize"))
+        fraction = min(read / size, 1.0) if read is not None and read >= 0 and size and size > 0 else None
+        return cls(code, label(data.get("progress")), label(data.get("progressDetail")),
+                   PurePosixPath(label(data.get("file"))).name, number(data.get("temperature")),
+                   number(data.get("targetTemperature")), number(data.get("printSeconds")),
+                   number(data.get("estimatedTime")), number(data.get("filamentUsed")), fraction,
+                   {key: value for key, value in data.items() if key != "securityCode"})
+
+    def state(self, ready=None, complete=None):
+        text = self.progress.casefold()
+        if "serial connection" in text:
+            return "Controller not ready"
+        if re.search(r"\b(error|failed|fault|faulted)\b", text):
+            return "Fault"
+        signature = (self.code, text)
+        if complete and signature == complete:
+            return "Completed"
+        if "heating" in text and self.file:
+            return "Heating"
+        if "slicing" in text and self.file:
+            return "Slicing"
+        associated = {3: "Printing", 4: "Paused", 9: "Cold paused", 10: "Filament change"}
+        if self.code in associated:
+            return associated[self.code]
+        if ready and signature == ready and not self.file:
+            return "Ready"
+        return "Unknown"
+
+
+def native_job(origin, name, profile):
+    if profile not in NATIVE_PROFILES:
+        raise ValueError("Select a recognized onboard profile")
+    name = stl_name(name)
+    return {
+        "job_id": "123",
+        "config_file": "http://127.0.0.1/files/config/" + NATIVE_PROFILES[profile],
+        "stl_file": origin + "/files/stl/" + quote(name, safe=""),
+        "file_name": name,
+        "isLocal": 1,
+    }

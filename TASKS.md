@@ -1,7 +1,7 @@
 # Tasks
 
 - [x] M0. Initialize Git, preserve the specification and extract reference material.
-- [ ] M1. Implement and test protocol, connection workers and simulator.
+- [x] M1. Implement and test protocol, connection workers and simulator.
 - [ ] M2. Deliver dashboard, registry, telemetry and camera.
 - [ ] M3. Add file management, native submission and operator controls.
 - [ ] M4. Add model preparation and offline CuraEngine.

@@ -1,11 +1,11 @@
 # Tasks
 
-- [x] M0. Initialize Git, preserve the specification and extract reference material.
-- [x] M1. Implement and test protocol, connection workers and simulator.
-- [ ] M2. Deliver dashboard, registry, telemetry and camera.
-- [ ] M3. Add file management, native submission and operator controls.
-- [ ] M4. Add model preparation and offline CuraEngine.
-- [ ] M5. Add persistent queue, recovery and plate confirmation.
-- [ ] M6. Refine student and maintenance workflows.
-- [ ] M7. Document and script Debian installation, launching and backups.
-- [ ] M8. Exercise the demo and prepare hardware commissioning.
+- [x] M0. Initialize local Git and preserve reference evidence and requirements.
+- [x] M1. Implement legacy transport, bounded HTTP upload, per-printer workers and in-process simulator. Native dependency/loopback check pending.
+- [x] M2. Implement registry, dashboard, individual printer views, camera and diagnostics. Qt smoke test and live camera pending.
+- [x] M3. Implement file browsing, native job payload, upload verification and source-derived print controls. Physical commissioning pending.
+- [x] M4. Implement STL/OBJ import, transform and preview, circular build validation and export-only CuraEngine adapter. Run the adapter against Debian's CuraEngine and machine definitions.
+- [x] M5. Implement durable queue, explicit dispatch, job recovery and operator reconciliation. Verified in the simulator.
+- [x] M6. Implement student workflow, separate maintenance controls and safety gating. Review both modes on XFCE.
+- [x] M7. Provide Debian installer, desktop entry, example registry, commissioning capture and administration documentation. Execute installer on Debian.
+- [ ] M8. Run offscreen GUI and legacy Socket.IO tests after dependency install. Exercise demo and command-line CuraEngine on Debian. Then commission P3D02412 under supervision. Record results in docs/HARDWARE_TESTING.md.

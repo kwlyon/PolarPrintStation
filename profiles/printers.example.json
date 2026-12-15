@@ -1,0 +1,6 @@
+[
+  {"name": "P3D02412", "address": "192.168.10.101", "serial": "P3D02412"},
+  {"name": "P3D02413", "address": "192.168.10.102", "serial": "P3D02413"},
+  {"name": "P3D05429", "address": "192.168.10.103", "serial": "P3D05429"},
+  {"name": "Reserved printer", "address": "192.168.10.104"}
+]

@@ -35,6 +35,8 @@ class Commissioning:
             raise ValueError("Commissioning requires serial and firmware")
         ready = signature("ready")
         complete = signature("complete") if record.get("complete") else None
+        if ready[0] in {3, 4, 8, 9, 10}:
+            raise ValueError("Ready signature must be an idle controller state")
         if ready == complete and complete:
             raise ValueError("Ready and complete signatures must be distinct")
         profiles = tuple(record.get("profiles", []))

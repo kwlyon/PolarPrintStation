@@ -1,6 +1,5 @@
 """Serializes I/O and command gating independently for each configured printer."""
 
-from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -52,7 +51,8 @@ class Snapshot:
     scenario: str = "Normal"
 
     def fresh(self, now=None):
-        return self.online and (monotonic() if now is None else now) - self.status_at <= Freshness
+        return (self.online and self.telemetry is not None
+                and (monotonic() if now is None else now) - self.status_at <= Freshness)
 
     @property
     def state(self):
@@ -226,7 +226,8 @@ class PrinterWorker:
         current = self.snapshot
         if event == "connected":
             self._update(online=True, status_at=-1e9, telemetry=None, files=(), files_at=-1e9,
-                         serial="", firmware="", commissioning=None, print_disabled=False, camera_on=None)
+                         serial="", firmware="", commissioning=None, print_disabled=False,
+                         camera_on=None, latest_temperature=None)
             for query in QUERIES:
                 self.transport.send(query)
             self.refresh_at = monotonic() + 25
@@ -298,6 +299,8 @@ class PrinterWorker:
             if not self.snapshot.serial or self.snapshot.identity_conflict or self.conflict(
                     self.snapshot.printer.id, self.snapshot.serial):
                 raise RuntimeError("Printer identity must be established before modifying stored files")
+            if self.snapshot.state != "Ready" or self.snapshot.print_disabled:
+                raise RuntimeError("Printer must be ready before uploading an STL")
             path, progress = payload
             name = stl_name(Path(path).name)
             if monotonic() - self.snapshot.files_at > 35:

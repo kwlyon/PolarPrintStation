@@ -73,8 +73,9 @@ def upload_stl(address, path, progress, stop, port=80):
 
 
 class NativeTransport:
-    def __init__(self, address):
+    def __init__(self, address, port=80):
         self.address = address
+        self.port = port
         self.client = None
         self.http = None
 
@@ -91,7 +92,7 @@ class NativeTransport:
         self.client.on("disconnect", lambda *args: sink("disconnected", None))
         for event in INCOMING:
             self.client.on(event, self._handler(event, sink))
-        self.client.connect("http://" + self.address, transports=["polling"])
+        self.client.connect(f"http://{self.address}:{self.port}", transports=["polling"])
 
     @staticmethod
     def _handler(event, sink):
@@ -105,7 +106,7 @@ class NativeTransport:
         self.client.emit(event, payload)
 
     def upload(self, path, progress, stop):
-        upload_stl(self.address, path, progress, stop)
+        upload_stl(self.address, path, progress, stop, self.port)
 
     def tick(self):
         pass

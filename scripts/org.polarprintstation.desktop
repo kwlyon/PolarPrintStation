@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PolarPrintStation
+Comment=Manage local Polar3D printers
+Exec="@LAUNCHER@"
+Icon=applications-engineering
+Categories=Education;Utility;
+Terminal=false
+StartupNotify=true

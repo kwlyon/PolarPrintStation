@@ -1,0 +1,831 @@
+"""PolarPrintStation entry point and desktop application controller."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from ipaddress import IPv4Network
+import json
+import os
+from pathlib import Path
+import sys
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
+
+from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, QLockFile, QSize, Qt, QTimer, QObject, pyqtSignal
+from PyQt5.QtGui import QImageReader
+from PyQt5.QtWidgets import (
+    QApplication, QAbstractItemView, QDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QMainWindow, QMessageBox,
+    QProgressBar, QScrollArea, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
+)
+
+from .cameras import Camera
+from .commissioning import read_commissioning
+from .jobs import Dispatch
+from .mesh import read_mesh, staged_name, write_stl
+from .preparation import Preparation
+from .printers import Printer, PrinterWorker, Snapshot, validate_action
+from .simulator import SCENARIOS, Simulator
+from .storage import Store, TERMINAL, make_printers, printer_address
+from .transport import NativeTransport
+from .widgets import Detail, PrinterCard, PrinterEditor, STYLE, button, label, render_jobs
+
+
+class Bridge(QObject):
+    state = pyqtSignal(object, object)
+    future = pyqtSignal(object, object)
+    frame = pyqtSignal(str, object, object)
+    upload = pyqtSignal(int)
+
+
+def decode_jpeg(data):
+    stream = QBuffer()
+    stream.setData(QByteArray(data))
+    stream.open(QIODevice.ReadOnly)
+    reader = QImageReader(stream, b"JPEG")
+    size = reader.size()
+    if not size.isValid() or size.width() * size.height() > 8_000_000:
+        raise ValueError("Invalid or oversized camera image")
+    scaled = size.scaled(QSize(1040, 720), Qt.KeepAspectRatio)
+    if scaled.width() < size.width():
+        reader.setScaledSize(scaled)
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("Camera frame could not be decoded")
+    return image
+
+
+class Window(QMainWindow):
+    def __init__(self, base, network, demo, application_lock, initial_registry=None):
+        super().__init__()
+        self.demo, self.network, self.application_lock = demo, network, application_lock
+        self.store = Store(base / "station.sqlite3")
+        self.store.recover()
+        if initial_registry and not demo:
+            incoming = make_printers(json.loads(initial_registry.read_text(encoding="utf-8")), network)
+            self.store.import_printers(incoming)
+        self.profile_records = read_commissioning(base / "commissioned.json") if not demo else {}
+        self.jobs_dir = base / "models"
+        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="Preparation")
+        self.bridge = Bridge(self)
+        self.bridge.state.connect(self._snapshot)
+        self.bridge.future.connect(self._future)
+        self.bridge.frame.connect(self._image)
+        self.bridge.upload.connect(self._upload_progress)
+        self.identity_lock = Lock()
+        self.identities = {}
+        self.views = {}
+        self.workers = {}
+        self.cameras = {}
+        self.images = {}
+        self.retired = []
+        self.cards = {}
+        self.simulated = {}
+        self.current = None
+        self.maintenance = False
+        self.closing = False
+        self.job_dirty = True
+        self.activity = 0
+        self.last_notice = ""
+        self.upload_checks = {}
+        self.dispatch = Dispatch(self.store, self.views, self.issue, self.notice, self._jobs_changed)
+        self.setWindowTitle("PolarPrintStation" + (" — Simulation" if demo else ""))
+        self.resize(1270, 790)
+        self.setMinimumSize(860, 600)
+        self._layout()
+        if demo and not self.store.get_flag("demo_seeded"):
+            start = int(self.network.network_address)
+            if self.network.num_addresses < 8:
+                raise ValueError("Use a /29 or larger private subnet for the demo")
+            from ipaddress import IPv4Address
+            for index, name in enumerate(("Demo 01", "Demo 02", "Demo 03"), 1):
+                address = str(IPv4Address(start + index))
+                self.store.save_printer(Printer(f"demo-{index}", name, address, f"SIM{index:02}",
+                                                "200 Center"), network)
+            self.store.set_flag("demo_seeded", "1")
+        records = self.store.printers()
+        for record in records:
+            printer_address(record.address, network)
+        self._sync_printers(records)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._render)
+        self.timer.start(450)
+        self._render()
+
+    def _layout(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        main = QHBoxLayout(root)
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(192)
+        navigation = QVBoxLayout(rail)
+        navigation.setContentsMargins(14, 22, 14, 18)
+        navigation.addWidget(label("PolarPrintStation", "heading"))
+        navigation.addWidget(label("Physics Electronics Shop", "subtle"))
+        navigation.addSpacing(24)
+        self.nav = {}
+        for index, title in enumerate(("Printers", "Model preparation", "Print queue")):
+            widget = button(title, lambda checked=False, i=index: self._show(i), "nav")
+            widget.setCheckable(True)
+            navigation.addWidget(widget)
+            self.nav[index] = widget
+        navigation.addStretch()
+        self.mode = button("Enter maintenance", self._toggle_mode)
+        navigation.addWidget(self.mode)
+        if self.demo:
+            navigation.addWidget(label("Simulation active", "banner"))
+        main.addWidget(rail)
+        body = QVBoxLayout()
+        body.setContentsMargins(19, 16, 19, 12)
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        dashboard = QWidget()
+        layout = QVBoxLayout(dashboard)
+        top = QHBoxLayout()
+        top.addWidget(label("Printers", "title"))
+        top.addStretch()
+        self.manage = button("Manage printers", self._manage, "primary")
+        self.manage.hide()
+        top.addWidget(self.manage)
+        top.addWidget(button("Show queue", lambda: self._show(2)))
+        layout.addLayout(top)
+        self.overview = label("", "subtle")
+        layout.addWidget(self.overview)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        self.grid = QGridLayout(container)
+        self.grid.setAlignment(Qt.AlignTop)
+        self.grid.setContentsMargins(0, 4, 0, 2)
+        self.grid.setSpacing(12)
+        scroll.setWidget(container)
+        layout.addWidget(scroll, 1)
+        self.stack.addWidget(dashboard)
+        self.prep = Preparation(self.jobs_dir, self.background, self._add_staged, self.notice)
+        self.stack.addWidget(self.prep)
+        queue = QWidget()
+        queue_layout = QVBoxLayout(queue)
+        queue_layout.addWidget(label("Print queue", "title"))
+        self.queue_caption = label("The operator confirms a clear build plate before each start.", "subtle")
+        queue_layout.addWidget(self.queue_caption)
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(("Model", "Printer", "Profile", "Status",
+                                              "Estimate", "Filament¹", "Details", "Added (UTC)"))
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        self.table.currentItemChanged.connect(self._queue_control_states)
+        queue_layout.addWidget(self.table)
+        controls = QHBoxLayout()
+        self.queue_buttons = {}
+        for title, callback, style in (
+                ("Confirm plate & start", self._start_job, "primary"),
+                ("Move up", lambda: self._move(-1), None),
+                ("Move down", lambda: self._move(1), None),
+                ("Cancel pending", self._cancel_job, None),
+                ("Retry", self._retry, None),
+                ("Reconcile", self._reconcile, None)):
+            control = button(title, callback, style)
+            self.queue_buttons[title] = control
+            controls.addWidget(control)
+        controls.addStretch()
+        queue_layout.addLayout(controls)
+        queue_layout.addWidget(label("¹ Filament uses the value reported by the printer.", "subtle"))
+        self.stack.addWidget(queue)
+        detail_page = QWidget()
+        detail_layout = QVBoxLayout(detail_page)
+        bar = QHBoxLayout()
+        bar.addWidget(button("Back to printers", lambda: self._show(0)))
+        bar.addStretch()
+        self.demo_controls = button("Simulation controls", self._scenario)
+        bar.addWidget(self.demo_controls)
+        self.demo_controls.setVisible(self.demo)
+        detail_layout.addLayout(bar)
+        self.detail = Detail()
+        self.detail.request.connect(self._detail_request)
+        detail_layout.addWidget(self.detail, 1)
+        self.stack.addWidget(detail_page)
+        footer = QHBoxLayout()
+        self.footer = label("Ready", "subtle")
+        self.footer.setWordWrap(True)
+        footer.addWidget(self.footer, 1)
+        self.upload_bar = QProgressBar()
+        self.upload_bar.setFixedWidth(150)
+        self.upload_bar.hide()
+        footer.addWidget(self.upload_bar)
+        body.addLayout(footer)
+        main.addLayout(body, 1)
+        self._show(0)
+
+    def _show(self, index):
+        self.stack.setCurrentIndex(index)
+        for i, widget in self.nav.items():
+            widget.setChecked(i == (0 if index == 3 else index))
+        if index == 2:
+            self._jobs_changed()
+        self._render_detail()
+
+    def _open_printer(self, key):
+        if key in self.views:
+            if self.current != key:
+                self.detail.file_names = ()
+                self.detail.files.clear()
+            self.current = key
+            self._show(3)
+
+    def notice(self, message):
+        self.last_notice = str(message)[:1300]
+        self.footer.setText(self.last_notice)
+
+    def _upload_progress(self, percent):
+        self.upload_bar.show()
+        self.upload_bar.setValue(percent)
+
+    def _future(self, future, callback):
+        if not self.closing:
+            callback(future)
+
+    def _relay_future(self, future, callback):
+        try:
+            self.bridge.future.emit(future, callback)
+        except RuntimeError:
+            pass
+
+    def background(self, operation, success, description):
+        self.activity += 1
+        self.notice(description + "…")
+        future = self.pool.submit(operation)
+        def done(result):
+            self.activity -= 1
+            try:
+                value = result.result()
+                self.notice(description + " finished")
+                success(value)
+            except Exception as error:
+                self.notice(str(error))
+        future.add_done_callback(lambda value: self._relay_future(value, done))
+
+    def issue(self, key, action, data=None, maintenance=False, result=None):
+        worker = self.workers.get(key)
+        if worker is None:
+            if result:
+                result(RuntimeError("Printer no longer configured"))
+            return
+        explicit_upload = action == "upload"
+        if explicit_upload:
+            path, progress = data
+            def emit_progress(percent):
+                self.bridge.upload.emit(percent)
+                progress(percent)
+            data = path, emit_progress
+        future = worker.submit(action, data, maintenance)
+        def done(value):
+            if explicit_upload:
+                self.upload_bar.hide()
+            error = None
+            try:
+                value.result()
+            except Exception as failure:
+                error = failure
+            if result:
+                result(error)
+            elif error:
+                self.notice(str(error))
+            else:
+                message = ("Request sent. Check printer telemetry and diagnostics."
+                           if action not in {"refresh", "identify", "scenario", "demo_clear"} else "Printer view updated")
+                self.notice(message)
+        future.add_done_callback(lambda value: self._relay_future(value, done))
+
+    def _serial_conflict(self, key, serial):
+        with self.identity_lock:
+            return any(other != key and serial.casefold() == value
+                       for other, value in self.identities.items())
+
+    def _sync_printers(self, records):
+        keys = {record.id for record in records}
+        for key in self.views.keys() - keys:
+            self._retire_printer(key)
+            del self.views[key]
+            self.simulated.pop(key, None)
+        with self.identity_lock:
+            self.identities = {record.id: record.serial.casefold() for record in records if record.serial}
+        for record in records:
+            previous = self.views.get(record.id)
+            if previous and (record.address, record.enabled, record.serial) == (
+                    previous.printer.address, previous.printer.enabled, previous.printer.serial):
+                self.views[record.id] = replace(previous, printer=record)
+                self._sync_camera(record.id)
+                continue
+            self._retire_printer(record.id)
+            self.views[record.id] = Snapshot(record, simulated=self.demo)
+            if record.enabled:
+                token = object()
+                if self.demo:
+                    simulation = self.simulated.setdefault(record.id, Simulator(record.serial or ("SIM" + record.id[:6])))
+                    factory = lambda sim=simulation: sim
+                else:
+                    factory = lambda address=record.address: NativeTransport(address)
+                worker = PrinterWorker(record, factory, lambda view, t=token: self.bridge.state.emit(t, view),
+                                       self.profile_records, self._serial_conflict, self.demo)
+                worker.generation_token = token
+                self.workers[record.id] = worker
+                worker.start()
+        for card in self.cards.values():
+            self.grid.removeWidget(card)
+            card.deleteLater()
+        self.cards.clear()
+        for index, record in enumerate(records):
+            widget = PrinterCard(record, self._open_printer)
+            self.cards[record.id] = widget
+            self.grid.addWidget(widget, index // 3, index % 3)
+        if self.current not in self.views:
+            self.current = None
+            if self.stack.currentIndex() == 3:
+                self._show(0)
+        self._jobs_changed()
+
+    def _retire_printer(self, key):
+        self._retire_camera(key)
+        worker = self.workers.pop(key, None)
+        if worker:
+            worker.stop.set()
+            self.retired.append(worker.thread)
+
+    def _retire_camera(self, key):
+        entry = self.cameras.pop(key, None)
+        if entry:
+            entry[1].stop.set()
+            self.retired.append(entry[1].thread)
+        self.images.pop(key, None)
+
+    def _snapshot(self, token, snapshot):
+        key = snapshot.printer.id
+        worker = self.workers.get(key)
+        if self.closing or not worker or worker.generation_token is not token:
+            return
+        record = self.views[key].printer
+        if (not record.serial and snapshot.serial and not snapshot.identity_conflict
+                and not self.store.occupied(key)):
+            record = replace(record, serial=snapshot.serial)
+            try:
+                self.store.save_printer(record, self.network)
+            except ValueError:
+                record = self.views[key].printer
+                snapshot = replace(snapshot, identity_conflict=True, commissioning=None)
+            else:
+                with self.identity_lock:
+                    self.identities[key] = record.serial.casefold()
+        self.views[key] = replace(snapshot, printer=record)
+        self._sync_camera(key)
+
+    def _sync_camera(self, key):
+        view = self.views[key]
+        want = not self.demo and view.online and view.printer.camera and view.camera_on is not False
+        if not want:
+            self._retire_camera(key)
+        elif key not in self.cameras:
+            token = object()
+            def received(data):
+                self.bridge.frame.emit(key, token, decode_jpeg(data))
+            camera = Camera(view.printer.address, received,
+                            lambda reason: self.bridge.frame.emit(key, token, reason))
+            self.cameras[key] = token, camera
+            camera.start()
+
+    def _image(self, key, token, data):
+        entry = self.cameras.get(key)
+        if entry and entry[0] is token and not self.closing:
+            self.images[key] = data
+
+    def _feed(self, view):
+        if not view.printer.camera:
+            return None, "Camera preview disabled"
+        if self.demo:
+            return None, ("Simulated camera unavailable" if view.scenario == "Camera unavailable"
+                          or view.camera_on is False else "Simulated printer · no live camera")
+        if not view.online or view.camera_on is False:
+            return None, "Camera offline"
+        image = self.images.get(view.printer.id)
+        return (None, f"Camera unavailable · {image}") if isinstance(image, str) else (image, "Waiting for camera")
+
+    def _render(self):
+        if self.closing:
+            return
+        self.retired = [thread for thread in self.retired if thread.is_alive()]
+        for view in list(self.views.values()):
+            self.dispatch.observe(view)
+        for key, (name, revision, deadline) in list(self.upload_checks.items()):
+            view = self.views.get(key)
+            if view and view.files_revision > revision and name in view.files:
+                self.upload_checks.pop(key)
+                self.notice(f"Verified {name} in the printer file list")
+            elif not view or monotonic() >= deadline:
+                self.upload_checks.pop(key)
+                self.notice(f"Upload returned but {name} has not appeared in the printer file list")
+        self.overview.setText(
+            f"{len(self.views)} configured  ·  {sum(view.online for view in self.views.values())} online"
+            if self.views else "No printers configured. Add one in maintenance mode.")
+        if self.stack.currentIndex() == 0:
+            for key, card in self.cards.items():
+                view = self.views[key]
+                card.render(view, *self._feed(view))
+        if self.stack.currentIndex() == 1:
+            self.prep.set_printers([
+                (view.printer.name, (view.printer.id,
+                                     (view.commissioning.diameter or 0) if view.commissioning else 0,
+                                     (view.commissioning.height or 0) if view.commissioning else 0,
+                                     view.printer.profile,
+                                     view.commissioning.profiles if view.commissioning else ()))
+                for view in self.views.values() if view.printer.enabled])
+        if self.job_dirty and self.stack.currentIndex() == 2:
+            self.job_dirty = False
+            render_jobs(self.table, self.store.jobs(), {key: view.printer.name for key, view in self.views.items()})
+        self._queue_control_states()
+        self._render_detail()
+
+    def _can(self, view, action, payload=None, maintenance=False):
+        try:
+            validate_action(view, action, payload, maintenance)
+        except (RuntimeError, ValueError):
+            return False
+        return True
+
+    def _render_detail(self):
+        if self.stack.currentIndex() != 3 or self.current not in self.views:
+            return
+        view = self.views[self.current]
+        present = view.online and bool(view.serial) and not view.identity_conflict
+        stored_allowed = self.maintenance or self.demo
+        available = {"refresh": view.online, "upload": present and stored_allowed and view.state == "Ready",
+                     "queue": present and stored_allowed, "maintenance": self.maintenance}
+        for action in ("pause", "resume", "cold_pause", "stop"):
+            available[action] = self._can(view, action)
+        self.detail.render(view, *self._feed(view), available)
+
+    def _toggle_mode(self):
+        if not self.maintenance and not self.demo and QMessageBox.question(
+                self, "Enter maintenance", "Are you the shop operator for this session?") != QMessageBox.Yes:
+            return
+        self.maintenance = not self.maintenance
+        self.mode.setText("Return to student mode" if self.maintenance else "Enter maintenance")
+        self.manage.setVisible(self.maintenance)
+        self.notice("Maintenance mode active" if self.maintenance else "Student mode active")
+        self._render_detail()
+
+    def _manage(self):
+        if not self.maintenance:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Manage printers")
+        layout = QVBoxLayout(dialog)
+        controls = QGridLayout()
+        entries = QTableWidget(0, 5)
+        entries.setHorizontalHeaderLabels(("Name", "IPv4 address", "Serial", "Firmware", "Connection"))
+        entries.setSelectionBehavior(QAbstractItemView.SelectRows)
+        entries.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        entries.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        layout.addWidget(entries)
+        from PyQt5.QtWidgets import QTableWidgetItem
+        def reload():
+            entries.setRowCount(len(self.views))
+            for row, (key, view) in enumerate(self.views.items()):
+                for column, value in enumerate((view.printer.name, view.printer.address, view.serial or view.printer.serial,
+                                                view.firmware, view.state)):
+                    item = QTableWidgetItem(value)
+                    item.setData(Qt.UserRole, key)
+                    entries.setItem(row, column, item)
+        def chosen():
+            item = entries.currentItem()
+            return item.data(Qt.UserRole) if item else None
+        def edit(existing=None):
+            entry = self.views[existing].printer if existing else None
+            editor = PrinterEditor(entry, self.network, dialog)
+            if editor.exec_() != QDialog.Accepted:
+                return
+            record = Printer(existing or uuid4().hex, editor.name.text(), editor.address.text(),
+                             editor.serial.text(), editor.profile.currentData(), editor.enabled.isChecked(),
+                             editor.camera.isChecked())
+            try:
+                self.store.save_printer(record, self.network)
+                self._sync_printers(self.store.printers())
+                reload()
+            except (ValueError, RuntimeError) as error:
+                QMessageBox.warning(dialog, "Printer settings", str(error))
+        def remove():
+            key = chosen()
+            if key and QMessageBox.question(dialog, "Remove printer", "Remove the selected printer?") == QMessageBox.Yes:
+                try:
+                    self.store.remove_printer(key)
+                    self._sync_printers(self.store.printers())
+                    reload()
+                except ValueError as error:
+                    QMessageBox.warning(dialog, "Remove printer", str(error))
+        def test_connection():
+            key = chosen()
+            if not key:
+                return
+            view = self.views[key]
+            if not view.printer.enabled:
+                QMessageBox.information(dialog, "Connection", "Enable the printer to test its connection.")
+                return
+            if view.online:
+                self.issue(key, "identify")
+            current = f"{view.state} · {view.serial or 'Identity pending'} · {view.firmware or 'Firmware pending'}"
+            if view.messages:
+                current += "\n" + view.messages[-1]
+            QMessageBox.information(dialog, "Connection status", current)
+            reload()
+        for index, (title, callback) in enumerate((
+                ("Add printer", lambda: edit()), ("Edit printer", lambda: edit(chosen()) if chosen() else None),
+                ("Remove printer", remove), ("Test connection", test_connection), ("Refresh status", reload),
+                ("Close", dialog.accept))):
+            controls.addWidget(button(title, callback), index // 3, index % 3)
+        layout.addLayout(controls)
+        dialog.resize(700, 345)
+        reload()
+        dialog.exec_()
+
+    def _detail_request(self, action):
+        key = self.current
+        if key not in self.views:
+            return
+        view = self.views[key]
+        item = self.detail.files.currentItem()
+        name = item.text() if item else None
+        if action == "maintenance":
+            self._service(key, name)
+        elif action == "upload" and (self.maintenance or self.demo):
+            chosen, _ = QFileDialog.getOpenFileName(self, "Upload an STL", "", "STL (*.stl *.STL)")
+            if chosen:
+                path = Path(chosen)
+                def verify(error):
+                    if error:
+                        self.notice(str(error))
+                    else:
+                        self.upload_checks[key] = path.name, view.files_revision, monotonic() + 15
+                        self.notice("Upload returned. Waiting for the refreshed file list.")
+                self.issue(key, "upload", (path, lambda percent: None), result=verify)
+        elif action == "queue" and (self.maintenance or self.demo):
+            if not name:
+                self.notice("Select an STL from the stored files")
+                return
+            approved = view.commissioning.profiles if view.commissioning else ()
+            if not approved:
+                self.notice("This printer has no commissioned onboard profiles")
+                return
+            initial = approved.index(view.printer.profile) if view.printer.profile in approved else 0
+            profile, ok = QInputDialog.getItem(self, "Queue stored STL", "Native profile", approved, initial, False)
+            if ok:
+                try:
+                    self.store.add_job(name, None, key, profile)
+                    self._jobs_changed()
+                    self._show(2)
+                except ValueError as error:
+                    self.notice(str(error))
+        elif action == "stop":
+            if QMessageBox.question(self, "Stop print", f"Request that {view.printer.name} stop its active print?") == QMessageBox.Yes:
+                try:
+                    self.dispatch.stop(key)
+                except RuntimeError as error:
+                    self.notice(str(error))
+        elif action in {"refresh", "pause", "resume", "cold_pause"}:
+            self.issue(key, action)
+
+    def _service(self, key, filename):
+        if not self.maintenance:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Printer service")
+        form = QFormLayout(dialog)
+        view = self.views[key]
+        info = label(("Commissioned · " + view.printer.name if view.commissioning
+                      else "Read-only until this serial and firmware are commissioned"), "subtle")
+        form.addRow(info)
+        commands = (
+            ("Heater off", "heater_off", None), ("Home and center", "home", None),
+            ("Raise Z", "z_up", None), ("Calibration wizard", "wizard", None),
+            ("Calibrate Z", "zcal", None), ("Calibrate X", "xcal", None),
+            ("Calibrate Y", "ycal", None), ("Read offsets", "offsets", None),
+            ("Change filament", "filament", None), ("Toggle printer camera", "camera", None),
+            ("Delete selected STL", "delete", filename),
+        )
+        def request(text, action, payload):
+            if not self.maintenance:
+                return
+            if QMessageBox.question(dialog, "Confirm service request", f"{text} on {view.printer.name}?") == QMessageBox.Yes:
+                self.issue(key, action, payload, True)
+                dialog.accept()
+        for title, action, payload in commands:
+            widget = button(title, lambda checked=False, t=title, a=action, p=payload: request(t, a, p))
+            widget.setEnabled(self._can(view, action, payload, maintenance=True))
+            form.addRow(widget)
+        def heat():
+            limit = int(view.commissioning.max_temperature) if view.commissioning and view.commissioning.max_temperature else 0
+            value, ok = QInputDialog.getInt(dialog, "Set extruder temperature", "Target (°C)", min(195, limit), 0, limit)
+            if ok:
+                request(f"Set extruder to {value} °C", "heat", value)
+        heater = button("Set extruder temperature", heat)
+        heater.setEnabled(self._can(view, "heat", 1, maintenance=True))
+        form.addRow(heater)
+        def console():
+            value, ok = QInputDialog.getItem(dialog, "Diagnostic G-code", "Command",
+                                              ("M105", "M114", "M115", "M119", "M503"), 0, False)
+            if ok:
+                request(f"Send {value}", "console", value)
+        diagnostic = button("Diagnostic G-code console", console)
+        diagnostic.setEnabled(self._can(view, "console", "M105", maintenance=True))
+        form.addRow(diagnostic)
+        form.addRow(button("Close", dialog.accept))
+        dialog.exec_()
+
+    def _scenario(self):
+        if not self.demo or self.current not in self.views:
+            return
+        view = self.views[self.current]
+        options = [*SCENARIOS, "Clear completed demo plate"]
+        option, ok = QInputDialog.getItem(self, "Simulated printer", "Scenario or action", options,
+                                          options.index(view.scenario), False)
+        if ok:
+            self.issue(self.current, "demo_clear" if option == options[-1] else "scenario", option)
+
+    def _jobs_changed(self):
+        self.job_dirty = True
+
+    def _add_staged(self, path, target, profile, job_id):
+        self.store.add_job(path.name, path, target, profile, job_id)
+        self._jobs_changed()
+        self.notice(f"Queued {path.name}")
+        self._show(2)
+
+    def _selected_job(self):
+        item = self.table.currentItem()
+        return self.store.job(item.data(Qt.UserRole)) if item else None
+
+    def _queue_control_states(self, *args):
+        if self.stack.currentIndex() != 2:
+            return
+        job = self._selected_job()
+        pending = bool(job and job.state == "Queued")
+        for title in ("Move up", "Move down", "Cancel pending"):
+            self.queue_buttons[title].setEnabled(pending)
+        self.queue_buttons["Confirm plate & start"].setEnabled(pending and bool(self.dispatch.candidates(job)))
+        self.queue_buttons["Retry"].setEnabled(bool(job and job.state in {"Failed", "Canceled"}))
+        self.queue_buttons["Reconcile"].setEnabled(bool(job and job.state == "Needs review"))
+
+    def _move(self, delta):
+        job = self._selected_job()
+        if job and job.state == "Queued":
+            self.store.move(job.id, delta)
+            self._jobs_changed()
+
+    def _cancel_job(self):
+        job = self._selected_job()
+        if job and self.store.transition(job.id, "Queued", "Canceled", "Canceled before dispatch"):
+            self._jobs_changed()
+
+    def _retry(self):
+        job = self._selected_job()
+        if not job or job.state not in {"Failed", "Canceled"}:
+            return
+        if QMessageBox.question(self, "Queue retry", f"Create a new queue entry for {job.filename}?") != QMessageBox.Yes:
+            return
+        try:
+            if job.local_path:
+                job_id = uuid4().hex
+                path = self.jobs_dir / staged_name(Path(job.filename).stem.split("-", 1)[-1], job_id)
+                def stage():
+                    write_stl(path, read_mesh(job.local_path))
+                    return path
+                self.background(stage, lambda output: self._add_staged(output, job.target, job.profile, job_id),
+                                "Preparing retry")
+            else:
+                self.store.add_job(job.filename, None, job.target, job.profile)
+                self._jobs_changed()
+        except ValueError as error:
+            self.notice(str(error))
+
+    def _reconcile(self):
+        job = self._selected_job()
+        if not job or job.state != "Needs review":
+            return
+        result, ok = QInputDialog.getItem(self, "Reconcile print",
+            "Inspect the physical printer and choose the observed outcome.", TERMINAL + ("Printing",), 0, False)
+        if ok:
+            try:
+                self.dispatch.reconcile(job, result)
+            except RuntimeError as error:
+                self.notice(str(error))
+
+    def _start_job(self):
+        job = self._selected_job()
+        if not job or job.state != "Queued":
+            return
+        candidates = self.dispatch.candidates(job)
+        if not candidates:
+            self.notice("No compatible ready printer. Check the assigned printer and print profile.")
+            return
+        if job.local_path:
+            volumes = [(key, self.views[key].commissioning.diameter, self.views[key].commissioning.height)
+                       for key in candidates]
+            if not any(diameter and height for _, diameter, height in volumes):
+                self.notice("This printer needs a measured build volume before preparing local STL jobs")
+                return
+            def check():
+                path = Path(job.local_path).resolve()
+                if not path.is_relative_to(self.jobs_dir.resolve()):
+                    raise ValueError("Queued model must be stored inside this station's models directory")
+                mesh = read_mesh(path)
+                for key, diameter, height in volumes:
+                    try:
+                        mesh.validate(diameter, height)
+                    except ValueError:
+                        continue
+                    return key
+                raise ValueError("Model exceeds the build volume of the ready printers with that approved profile")
+            self.background(check, lambda key: self._confirm_start(job, key), "Checking selected build volume")
+        else:
+            self._confirm_start(job, candidates[0])
+
+    def _confirm_start(self, job, key):
+        if key not in self.views:
+            self.notice("The selected printer was removed")
+            return
+        view = self.views[key]
+        question = (f"Start {job.filename} on {view.printer.name} with {job.profile}?\n\n"
+                    "Confirm you have inspected and cleared the build plate, verified the model and profile, "
+                    "and prepared the printer.")
+        if QMessageBox.question(self, "Confirm clear build plate", question,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            try:
+                self.dispatch.begin(job, key)
+            except (RuntimeError, ValueError) as error:
+                self.notice(str(error))
+
+    def closeEvent(self, event):
+        if self.activity:
+            self.notice("Wait for the current model or slicing operation to finish before closing.")
+            event.ignore()
+            return
+        self.closing = True
+        self.timer.stop()
+        for key in list(self.views):
+            self._retire_printer(key)
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.store.close()
+        event.accept()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", action="store_true", help="Run the network-free printer simulator")
+    parser.add_argument("--data-dir", type=Path, help="Parent for separate live and demo data directories")
+    parser.add_argument("--printer-network", default="192.168.10.0/24", help="Isolated private IPv4 subnet")
+    parser.add_argument("--import-printers", type=Path, metavar="JSON",
+                        help="Add missing printers from this disabled-by-default registry")
+    args = parser.parse_args(argv)
+    if args.demo and args.import_printers:
+        parser.error("--import-printers is for the live registry")
+    try:
+        network = IPv4Network(args.printer_network)
+        if network.num_addresses < 4:
+            raise ValueError("A printer subnet needs at least two usable host addresses")
+        from ipaddress import IPv4Address
+        printer_address(str(IPv4Address(int(network.network_address) + 1)), network)
+    except ValueError as error:
+        parser.error(str(error))
+    app = QApplication([sys.argv[0]])
+    app.setApplicationName("PolarPrintStation")
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    config_home = Path(os.environ.get("LOCALAPPDATA", Path.home())) if os.name == "nt" else Path(
+        os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    base = (args.data_dir or config_home / "polarprintstation").expanduser().resolve()
+    base = base / ("demo" if args.demo else "live")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = QLockFile(str(base / "station.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        QMessageBox.critical(None, "Station in use", "Another PolarPrintStation instance owns this data directory.")
+        return 2
+    try:
+        window = Window(base, network, args.demo, lock, args.import_printers)
+    except Exception as error:
+        QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))
+        return 2
+    window.show()
+    result = app.exec_()
+    lock.unlock()
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

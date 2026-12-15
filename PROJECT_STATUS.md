@@ -4,9 +4,9 @@ PolarPrintStation 0.1.0 is a local release candidate. The app, simulated multi-p
 
 ## Verification
 
-- The Python 3.12 stdlib suite passes 17 tests with two skips. It covers parser and command payloads, a real loopback multipart exchange, isolated reconnect, simulated upload and printing, pause/resume, recovery without replay, registry uniqueness, mesh round trips and circular validation, Cura argument generation and toolpath parsing, and JPEG frame assembly.
-- The Python files compile. Build/install procedures, Qt display and real CuraEngine must still be exercised on Debian.
-- This Windows sandbox does not resolve the external package index. PyQt5 and the legacy Socket.IO dependencies could not be installed, so the opt-in dependency tests were skipped. No physical printers were contacted. Git Bash is unavailable to this sandbox, so the Debian script has not been executed here.
+- The Python 3.12 suite passes 18 tests with two skips. It covers message parsing and command payloads, a loopback multipart exchange, isolated reconnect, malformed status and interrupted upload, simulated upload and printing, pause/resume, recovery without replay, registry uniqueness, mesh validation, Cura argument generation and toolpath parsing, and JPEG frame assembly.
+- Python compilation and an offline wheel build from a clean temporary copy passed. Wheel contents and both legacy dependency pins were checked. Debian installation, Qt display and a real CuraEngine run remain pending.
+- This Windows sandbox did not resolve the package index. The dependency-sensitive Qt and legacy Socket.IO loopback tests were skipped. No physical printers were contacted. The Debian launcher generator compiled, but Git Bash could not start in this sandbox.
 
 ## Next task
 

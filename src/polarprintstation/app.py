@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from ipaddress import IPv4Network
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
@@ -30,6 +32,8 @@ from .simulator import SCENARIOS, Simulator
 from .storage import Store, TERMINAL, make_printers, printer_address
 from .transport import NativeTransport
 from .widgets import Detail, PrinterCard, PrinterEditor, STYLE, button, label, render_jobs
+
+logger = logging.getLogger(__name__)
 
 
 class Bridge(QObject):
@@ -243,6 +247,7 @@ class Window(QMainWindow):
 
     def notice(self, message):
         self.last_notice = str(message)[:1300]
+        logger.info("%s", self.last_notice.replace("\n", " "))
         self.footer.setText(self.last_notice)
 
     def _upload_progress(self, percent):
@@ -816,15 +821,23 @@ def main(argv=None):
     if not lock.tryLock(0):
         QMessageBox.critical(None, "Station in use", "Another PolarPrintStation instance owns this data directory.")
         return 2
+    log = RotatingFileHandler(base / "station.log", maxBytes=512 * 1024, backupCount=2, encoding="utf-8")
+    log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(log)
+    logger.setLevel(logging.INFO)
     try:
-        window = Window(base, network, args.demo, lock, args.import_printers)
-    except Exception as error:
-        QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))
-        return 2
-    window.show()
-    result = app.exec_()
-    lock.unlock()
-    return result
+        try:
+            window = Window(base, network, args.demo, lock, args.import_printers)
+        except Exception as error:
+            logger.exception("Unable to start PolarPrintStation")
+            QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))
+            return 2
+        window.show()
+        return app.exec_()
+    finally:
+        logger.removeHandler(log)
+        log.close()
+        lock.unlock()
 
 
 if __name__ == "__main__":

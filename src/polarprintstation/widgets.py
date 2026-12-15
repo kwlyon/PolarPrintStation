@@ -204,6 +204,7 @@ class Detail(QWidget):
         left = QVBoxLayout()
         self.feed = Feed(175)
         left.addWidget(self.feed, 3)
+        left.addWidget(label("Temperature history  ·  Extruder (teal)  /  Target (amber)", "subtle"))
         self.plot = TemperaturePlot()
         left.addWidget(self.plot, 1)
         content.addLayout(left, 6)

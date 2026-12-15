@@ -25,6 +25,8 @@ Live data defaults to `${XDG_DATA_HOME:-$HOME/.local/share}/polarprintstation/li
 
 Exit the application, then copy the entire live data directory, including `station.sqlite3`, any accompanying WAL files, `commissioned.json` and `models/`. Restore that directory while the application is closed. Keep backup permissions at least as restrictive as the original. Schema setup occurs on first launch. For a version upgrade, back up the data, reinstall from the new checkout using the same venv, and test in demo mode.
 
+The station keeps a small rotating `station.log` beside the database. Use the printer detail view for live raw telemetry and recent native command responses.
+
 Maintenance mode in the GUI is operational separation. A shared Linux account still has its filesystem and Ethernet permissions. For enforced separation, administratively restrict maintenance files and printer-network access to a trusted Linux account or an authenticated broker service on a dedicated host. Students need no administrator password.
 
 ## Offline slicing

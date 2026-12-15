@@ -37,7 +37,7 @@ class ProtocolTests(unittest.TestCase):
                          ("part.stl",))
 
     def test_payload_uses_firmware_constant_and_encoded_basename(self):
-        data = native_job("http://192.168.10.101", "test #2.stl".replace("#", "+"), "200 Center")
+        data = native_job("http://192.168.10.101", "test +2.stl", "200 Center")
         self.assertEqual(data["job_id"], "123")
         self.assertEqual(data["config_file"], "http://127.0.0.1/files/config/200center.cfg")
         self.assertTrue(data["stl_file"].endswith("test%20%2B2.stl"))
@@ -114,3 +114,18 @@ class WorkerTests(unittest.TestCase):
         eventually(lambda: self.views["1"].state == "Controller not ready")
         with self.assertRaises(RuntimeError):
             validate_action(self.views["1"], "start", ("3DBenchy-Thing763622.stl", "200 Center"))
+
+    def test_malformed_status_and_interrupted_upload(self):
+        worker = self.workers[0]
+        worker.submit("scenario", "Malformed telemetry").result(2)
+        eventually(lambda: self.views["1"].state == "Stale telemetry")
+        self.assertEqual(self.views["2"].state, "Ready")
+        worker.submit("scenario", "Interrupted upload").result(2)
+        eventually(lambda: self.views["1"].state == "Ready")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "aborted.stl"
+            path.write_bytes(b"STL fixture")
+            with self.assertRaises(OSError):
+                worker.submit("upload", (path, lambda percent: None)).result(2)
+        worker.submit("refresh").result(2)
+        self.assertNotIn("aborted.stl", self.views["1"].files)

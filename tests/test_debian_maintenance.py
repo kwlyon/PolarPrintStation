@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import importlib.util
+from io import StringIO
 from pathlib import Path
 import shutil
 import sqlite3
@@ -47,6 +48,29 @@ class MigrationTests(unittest.TestCase):
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_gui_handoff_refuses_a_changed_upstream_before_backup(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            releases = root / "releases"
+            args = SimpleNamespace(action="update", rollback=False, local=False, wheelhouse=None,
+                                   expected_commit="approved")
+            with (patch.object(maintenance, "choose_revision", return_value=("old", "different")),
+                  patch.object(maintenance, "backup_data") as backup):
+                with self.assertRaisesRegex(RuntimeError, "available release changed"):
+                    maintenance.update(args, data, releases, root / ".venv",
+                                       releases / "rollback.json", root / "journal.json", root / "python")
+                backup.assert_not_called()
+
+    def test_gui_confirmation_still_requires_the_operator_token(self):
+        prompt = "Verify all printers are idle."
+        with (patch.object(maintenance, "gui_prompts", True), patch("sys.stdout", new_callable=StringIO) as log,
+              patch("builtins.input", side_effect=["", "PRINTERS IDLE"])):
+            with self.assertRaisesRegex(RuntimeError, "Canceled by operator"):
+                maintenance.confirm(prompt, "PRINTERS IDLE")
+            maintenance.confirm(prompt, "PRINTERS IDLE")
+        self.assertEqual(log.getvalue().count(maintenance.GUI_PROMPT), 2)
+
     def test_failed_candidate_keeps_active_release_and_can_be_retried(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

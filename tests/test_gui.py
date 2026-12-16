@@ -4,6 +4,7 @@ from importlib.util import find_spec
 import os
 from pathlib import Path
 from ipaddress import IPv4Network
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
@@ -14,6 +15,108 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 is required for the offscreen GUI test")
 class GuiTest(unittest.TestCase):
+    def test_update_helper_requires_printer_confirmation_and_restarts(self):
+        from PyQt5.QtCore import QProcess
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from polarprintstation.update_helper import UpdateWindow
+        from polarprintstation.updates import GUI_PROMPT, UpdateContext
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "updater.py"
+            fixture.write_text(
+                "import json\n"
+                f"prefix = {GUI_PROMPT!r}\n"
+                "print(prefix + json.dumps(dict(prompt='Install approved commit?', token='UPDATE')), flush=True)\n"
+                "assert input() == 'UPDATE'\n"
+                "print(prefix + json.dumps(dict(prompt='Check the printers', token='PRINTERS IDLE')), flush=True)\n"
+                "if input() != 'PRINTERS IDLE':\n"
+                "    print('Operator canceled', flush=True)\n"
+                "    raise SystemExit(1)\n"
+                "print('Simulated update installed', flush=True)\n",
+                encoding="utf-8",
+            )
+            context = UpdateContext(root, Path(sys.executable), root, "192.168.10.0/24", demo=True)
+            for choice, outcome in ((QMessageBox.Yes, "Simulated update installed"),
+                                    (QMessageBox.Cancel, "Operator canceled")):
+                with (self.subTest(choice=choice),
+                    patch.object(UpdateContext, "install_command", return_value=[sys.executable, "-u", str(fixture)]),
+                    patch.object(QMessageBox, "exec_", return_value=choice) as prompt,
+                    patch("polarprintstation.update_helper.subprocess.Popen") as restart,
+                ):
+                    window = UpdateWindow(context, "b" * 40, 2147483647)
+                    with patch.object(Path, "read_bytes", return_value=b"polarprintstation\0"):
+                        window._wait_for_exit()
+                    self.assertEqual(window.process.state(), QProcess.NotRunning)
+                    window.show()
+                    deadline = monotonic() + 5
+                    while window.busy and monotonic() < deadline:
+                        QTest.qWait(20)
+                    self.assertFalse(window.busy, window.output.toPlainText())
+                    prompt.assert_called_once()
+                    restart.assert_called_once()
+                    self.assertEqual(restart.call_args.args[0], context.restart_command())
+                    self.assertIn(outcome, (root / "update.log").read_text(encoding="utf-8"))
+                    if choice == QMessageBox.Cancel:
+                        self.assertTrue(window.isVisible())
+                    window.close()
+                    application.processEvents()
+
+    def test_update_button_keeps_station_open_until_an_idle_operator_approves(self):
+        from PyQt5.QtCore import QLockFile
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from polarprintstation.app import Window
+        from polarprintstation.updates import UpdateCandidate, UpdateContext
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            lock = QLockFile(str(path / "test.lock"))
+            self.assertTrue(lock.tryLock(0))
+            context = UpdateContext(path, Path(sys.executable), path, "192.168.10.0/24", demo=True)
+            candidate = UpdateCandidate("b" * 40, "0.3.0")
+            window = Window(path, IPv4Network(context.network), True, lock, updates=context)
+            window.show()
+            try:
+                self.assertFalse(window.update_check.isVisible())
+                window._toggle_mode()
+                self.assertTrue(window.update_check.isVisible())
+                pending = window.store.add_job("part.stl", path / "part.stl", "", "200 Center")
+                window.store.reserve(pending.id, "demo-1")
+                with (patch.object(QMessageBox, "warning") as warning,
+                      patch.object(UpdateContext, "handoff") as handoff):
+                    window._begin_update(candidate)
+                    self.assertIn("Finish active prints", warning.call_args.args[-1])
+                    handoff.assert_not_called()
+                    self.assertFalse(window.closing)
+                window.store.transition(pending.id, "Uploading", "Failed")
+
+                def approve(dialog):
+                    self.assertIn("Available 0.3.0 (bbbbbbb)", dialog.text())
+                    update = next(btn for btn in dialog.buttons() if btn.text() == "Update && Restart")
+                    self.assertTrue(update.isEnabled())
+                    update.click()
+                    return QMessageBox.AcceptRole
+
+                with (patch("polarprintstation.app.build_info", return_value=("0.2.1", "a" * 40)),
+                      patch("polarprintstation.app.check_update", return_value=candidate) as check,
+                      patch.object(QMessageBox, "exec_", approve),
+                      patch.object(UpdateContext, "handoff") as handoff):
+                    window.update_check.click()
+                    deadline = monotonic() + 5
+                    while not window.closing and monotonic() < deadline:
+                        QTest.qWait(20)
+                    self.assertTrue(window.closing, window.last_notice)
+                    check.assert_called_once_with(path, "a" * 40)
+                    handoff.assert_called_once_with(candidate)
+            finally:
+                window.close()
+                lock.unlock()
+                application.processEvents()
+
     def test_commission_new_simulator_from_manage_printers_and_edit_it(self):
         from PyQt5.QtCore import QLockFile, Qt
         from PyQt5.QtTest import QTest

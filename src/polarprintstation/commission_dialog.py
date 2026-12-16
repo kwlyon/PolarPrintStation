@@ -8,21 +8,25 @@ from PyQt5.QtWidgets import (
 )
 
 from .commissioning import (
-    CONTROL_LABELS, DEFAULT_DIAMETER, DEFAULT_HEIGHT, LEGACY_GROUPS, PROFILE_ORDER,
-    VERIFICATION, commissioning_identity, observed_idle,
+    CONTROL_LABELS, DEFAULT_DIAMETER, DEFAULT_HEIGHT, DEFAULT_HEATER_CEILING, LEGACY_GROUPS, PROFILE_ORDER,
+    VERIFICATION, commissioning_identity, idle_signatures, observed_idle,
 )
-from .widgets import button, label
+from .firmware import adapter_for
+from .protocol import BLANK_READY
+from .widgets import button, label, temperature
 
 
 class CommissionDialog(QDialog):
-    def __init__(self, parent, view, saved, probe, save, occupied):
+    def __init__(self, parent, view, saved, probe, save, occupied, *, refresh_status=None, refresh_blocker=None):
         super().__init__(parent)
         self.view = view
         self.saved = saved
         self.probe = probe
         self.save = save
         self.occupied = occupied
+        self.refresh_blocker = refresh_blocker
         self.identity = None
+        self.evidence_unit = None
         self.loaded_record = object()
         self.ready = None
         self.available = {}
@@ -41,6 +45,9 @@ class CommissionDialog(QDialog):
         self.telemetry_text = label("")
         self.telemetry_text.setWordWrap(True)
         layout.addWidget(self.telemetry_text)
+        self.status_refresh = button("Refresh printer status", refresh_status) if refresh_status else None
+        if self.status_refresh:
+            layout.addWidget(self.status_refresh)
         self.saved_ready = label("", "subtle")
         layout.addWidget(self.saved_ready)
 
@@ -79,7 +86,7 @@ class CommissionDialog(QDialog):
         self.temperature = self._measurement(500, " °C")
         limits.addRow("Printable diameter", self.diameter)
         limits.addRow("Printable height", self.height)
-        limits.addRow("Approved heater ceiling", self.temperature)
+        limits.addRow("Heater ceiling", self.temperature)
         self.complete_code = QSpinBox()
         self.complete_code.setRange(-1, 9999)
         self.complete_code.setSpecialValueText("Unset")
@@ -89,7 +96,7 @@ class CommissionDialog(QDialog):
         limits.addRow("Completion progress", self.complete_progress)
         self.complete_progress.textChanged.connect(lambda: self.checks["completion"].setChecked(False))
         self.complete_code.valueChanged.connect(lambda: self.checks["completion"].setChecked(False))
-        dimensions_note = label("Confirm the measured envelope before saving. Unmeasured dimensions suggest 190 × 140 mm.", "subtle")
+        dimensions_note = label("Confirm the proposed 190 × 140 mm print envelope and 200 °C heater ceiling at the printer.", "subtle")
         dimensions_note.setWordWrap(True)
         limits.addRow(dimensions_note)
         tabs.addTab(limits_page, "Printable limits")
@@ -120,7 +127,7 @@ class CommissionDialog(QDialog):
             box.toggled.connect(lambda: self.checks["native_print"].setChecked(False))
         for field in (self.diameter, self.height):
             field.valueChanged.connect(lambda: self.checks["dimensions"].setChecked(False))
-        self.temperature.valueChanged.connect(lambda: self.checks["controls"].setChecked(False))
+        self.temperature.valueChanged.connect(lambda: self.checks["heater_limit"].setChecked(False))
 
         self.status = label("", "subtle")
         self.status.setWordWrap(True)
@@ -149,12 +156,14 @@ class CommissionDialog(QDialog):
     def _load(self, record):
         for name, box in self.profile_boxes.items():
             box.setChecked(bool(record and name in record.profiles))
+        adapter = adapter_for(record.firmware, simulated=True) if record else adapter_for("")
         for control, box in self.control_boxes.items():
-            box.setChecked(bool(record and record.allows(control)))
+            box.setChecked(bool(record and record.allows(control) and control in adapter.controls
+                                and (control not in adapter.new_approvals or record.control_protocol == record.firmware)))
         for field, value in (
                 (self.diameter, (record.diameter if record else None) or DEFAULT_DIAMETER),
                 (self.height, (record.height if record else None) or DEFAULT_HEIGHT),
-                (self.temperature, (record.max_temperature if record else None) or 0)):
+                (self.temperature, (record.max_temperature if record else None) or DEFAULT_HEATER_CEILING)):
             field.setMaximum(max(field.maximum(), value))
             field.setValue(value)
         complete = record.complete if record else None
@@ -173,13 +182,14 @@ class CommissionDialog(QDialog):
         identity = commissioning_identity(view)
         if identity != self.identity:
             self.identity = identity
-            self.available = {}
-            self.errors = {}
-            self.pending = self.finished_probe = False
-            self.profile_text.clear()
-            for check in self.checks.values():
-                check.setChecked(False)
-            if identity:
+            self.checks["idle"].setChecked(False)
+            if identity and self.evidence_unit != (*identity[1:], view.printer.address):
+                self.evidence_unit = (*identity[1:], view.printer.address)
+                self.available = {}
+                self.errors = {}
+                self.pending = self.finished_probe = False
+                self.profile_text.clear()
+                self._load(record)
                 self._retrieve()
 
         self.heading.setText(view.printer.name if view else "Printer unavailable")
@@ -189,13 +199,25 @@ class CommissionDialog(QDialog):
                 f"Firmware {view.firmware or (record.firmware if record else 'pending')}  ·  "
                 f"MAC {view.mac or 'unavailable'}" + ("  ·  Simulation" if view.simulated else ""))
         telemetry = view.telemetry if view and view.fresh() else None
+        actual = temperature(view.actual_temperature()) if view else "—"
         if telemetry:
             active_file = "unknown" if telemetry.file is None else telemetry.file or "none"
             self.telemetry_text.setText(
                 f"Status {telemetry.code} · Progress {telemetry.raw.get('progress')!r} · "
-                f"Active file {active_file} · Extruder {telemetry.current if telemetry.current is not None else 'unknown'}")
+                f"Active file {active_file} · Extruder {actual}")
         else:
-            self.telemetry_text.setText("Waiting for fresh status telemetry.")
+            self.telemetry_text.setText(f"Waiting for fresh job status. Extruder {actual}")
+        adapter = view.adapter if view and view.firmware else adapter_for(record.firmware if record else "", simulated=True)
+        for control, box in self.control_boxes.items():
+            supported = control in adapter.controls
+            box.setEnabled(bool(identity and supported))
+            box.setText(CONTROL_LABELS[control] + (" (unsupported)" if not supported else ""))
+        if self.status_refresh:
+            refresh = bool(view and view.adapter.reconnect_status)
+            self.status_refresh.setVisible(refresh)
+            reason = self.refresh_blocker() if refresh and self.refresh_blocker else ""
+            self.status_refresh.setEnabled(refresh and not reason)
+            self.status_refresh.setToolTip(reason or "Reconnect and wait for a new job-status packet")
 
         ready = observed_idle(view, record)
         if ready != self.ready:
@@ -218,23 +240,42 @@ class CommissionDialog(QDialog):
             self.profile_labels[name].setText(f"{note} · saved approval" if saved else note)
 
         reserved = self.occupied()
-        if not identity:
+        if view and view.firmware and not adapter.supported:
+            status = "Unsupported firmware. Diagnostic access only."
+        elif not identity:
             status = ("Printer identity conflicts with the registry." if view and view.identity_conflict
                       else "Connect the printer to verify its identity before saving.")
         elif reserved:
             status = f"Resolve the reserved job {reserved.filename!r} before changing commissioning."
         elif not ready:
-            status = "Wait for a verified idle status with an empty active file and native print permission."
+            reasons = []
+            if not telemetry:
+                reasons.append("Fresh job status is required.")
+                if adapter.reconnect_status:
+                    reasons.append("Verify the printer is physically idle and use Refresh printer status.")
+            else:
+                if not telemetry.active_file_clear:
+                    reasons.append("The controller must explicitly report an empty active file.")
+                if telemetry.ready_signature not in idle_signatures(view, record):
+                    reasons.append("The reported status and progress are not a recognized idle signature.")
+                if view.print_disabled is True:
+                    reasons.append("Native firmware has disabled print start.")
+                elif view.print_disabled is None and telemetry.ready_signature == BLANK_READY:
+                    reasons.append("Waiting for the firmware to enable print start on this connection.")
+            status = " ".join(reasons) or "Wait for a verified idle controller state."
         elif self.pending:
             status = "Retrieving onboard profiles."
+        elif not self.available and not (record and record.profiles):
+            status = "No usable onboard profile was retrieved. Check the profile results before saving."
         else:
             status = f"Detected ready signature [{ready[0]}, {ready[1]!r}]. Complete supervised verification before saving."
         self.status.setText(status)
-        self.save_button.setEnabled(bool(identity and ready and self.finished_probe and not reserved))
+        self.save_button.setEnabled(bool(identity and ready and self.finished_probe and not reserved
+                                         and (self.available or record and record.profiles)))
 
     def _retrieve(self):
-        identity = self.identity
-        if identity is None or self.pending:
+        unit = self.evidence_unit
+        if self.identity is None or self.pending:
             return
         self.pending = True
         self.finished_probe = False
@@ -242,7 +283,7 @@ class CommissionDialog(QDialog):
         self.checks["native_print"].setChecked(False)
 
         def discovered(profiles, errors):
-            if self.closed or self.identity != identity or commissioning_identity(self.view()) != identity:
+            if self.closed or self.evidence_unit != unit:
                 return
             self.available, self.errors = profiles, errors
             self.pending = False
@@ -258,16 +299,20 @@ class CommissionDialog(QDialog):
         record = self.loaded_record
         extras = (record.settings - CONTROL_LABELS.keys() - LEGACY_GROUPS.keys()) if record else set()
         code, progress = self.complete_code.value(), self.complete_progress.text().strip()
+        checked = {key for key, box in self.checks.items() if box.isChecked()}
+        ceiling = record.max_temperature if record else None
+        if "heater_limit" in checked:
+            ceiling = self.temperature.value() or None
         draft = {
             "ready": self.ready,
             "complete": [code, progress] if code >= 0 or progress else None,
             "diameter_mm": self.diameter.value() or None,
             "height_mm": self.height.value() or None,
-            "max_temperature_c": self.temperature.value() or None,
+            "max_temperature_c": ceiling,
             "profiles": [name for name, box in self.profile_boxes.items() if box.isChecked()],
-            "controls": sorted(extras | {key for key, box in self.control_boxes.items() if box.isChecked()}),
+            "controls": sorted(extras | {key for key, box in self.control_boxes.items()
+                                         if box.isEnabled() and box.isChecked()}),
         }
-        checked = {key for key, box in self.checks.items() if box.isChecked()}
         try:
             self.save(self.identity, self.available, draft, checked)
         except (KeyError, OSError, RuntimeError, ValueError) as error:

@@ -30,8 +30,10 @@ class JpegStream:
 
 
 class Camera:
-    def __init__(self, address, frame, error):
+    def __init__(self, address, frame, error, *, snapshot_fallback=False, port=8080):
         self.stop = Event()
+        self.port = port
+        self.snapshot_fallback = snapshot_fallback
         self.thread = Thread(target=self._run, args=(address, frame, error), daemon=True,
                              name="Camera-" + address)
 
@@ -39,13 +41,17 @@ class Camera:
         self.thread.start()
 
     def _run(self, address, frame, error):
+        action = "stream"
         while not self.stop.is_set():
-            connection = HTTPConnection(address, 8080, timeout=3)
+            connection = HTTPConnection(address, self.port, timeout=3)
             try:
-                connection.request("GET", "/?action=stream")
+                connection.request("GET", f"/?action={action}")
                 response = connection.getresponse()
                 if response.status != 200:
                     raise OSError(f"HTTP {response.status}")
+                if action == "snapshot":
+                    frame(self._snapshot(response))
+                    continue
                 stream = JpegStream()
                 delivered = 0.0
                 last_jpeg = monotonic()
@@ -62,6 +68,9 @@ class Camera:
                     if now - last_jpeg > 8:
                         raise TimeoutError("No JPEG frames received")
             except (OSError, ValueError) as exc:
+                if self.snapshot_fallback and action == "stream":
+                    action = "snapshot"
+                    continue
                 if not self.stop.is_set():
                     error(str(exc))
             except Exception as exc:
@@ -69,4 +78,19 @@ class Camera:
                     error(f"Camera stream error: {exc}")
             finally:
                 connection.close()
+                if action == "snapshot":
+                    self.stop.wait(1)
             self.stop.wait(3)
+
+    def _snapshot(self, response):
+        data = bytearray()
+        limit = 3 * 1024 * 1024
+        deadline = monotonic() + 5
+        while len(data) <= limit and monotonic() < deadline and not self.stop.is_set():
+            chunk = response.read1(min(16384, limit + 1 - len(data)))
+            if not chunk:
+                if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                    return bytes(data)
+                raise ValueError("Camera did not return a JPEG snapshot")
+            data.extend(chunk)
+        raise OSError("Camera snapshot canceled, timed out, or exceeded the size limit")

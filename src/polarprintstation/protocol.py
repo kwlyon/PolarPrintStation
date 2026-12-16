@@ -10,9 +10,9 @@ NATIVE_PROFILES = {
     "320 Radius": "320radius.cfg", "200 Radius": "200radius.cfg",
     "320 Center": "320center.cfg", "200 Center": "200center.cfg",
 }
-QUERIES = ("getVersion", "getStlFiles", "getNetworkStatus", "checkCamera", "getMAC")
+QUERIES = ("getVersion", "getStlFiles", "getNetworkStatus", "getMAC")
 INCOMING = (
-    *QUERIES, "statusUpdate", "temperature", "cmdResponse", "genericMessage",
+    *QUERIES, "checkCamera", "statusUpdate", "temperature", "cmdResponse", "genericMessage",
     "camOn", "camOff", "calibration", "calDone", "calAdjust",
     "disablePrintFileUI", "enablePrintFileUI",
 )
@@ -52,14 +52,23 @@ def stl_name(value):
     return name
 
 
-def parse_files(data):
+def parse_files(data, *, relative_names=False):
     if not isinstance(data, list):
         return None
     names = []
     for item in data[:5000]:
         if isinstance(item, dict):
             try:
-                names.append(filename(item.get("name")))
+                name = item.get("name")
+                if relative_names:
+                    if name is None or name == "":
+                        name = item.get("path")
+                    if isinstance(name, str):
+                        for prefix in ("public/files/stl/", "files/stl/"):
+                            if name.startswith(prefix):
+                                name = name[len(prefix):]
+                                break
+                names.append(filename(name))
             except ValueError:
                 continue
     return tuple(dict.fromkeys(names))
@@ -77,7 +86,11 @@ def parse_identity(data):
 
 def parse_mac(data):
     if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
-        data = data[0].get("wlan0MAC")
+        return _mac_address(data[0].get("wlan0MAC")) or _mac_address(data[0].get("eth0MAC"))
+    return _mac_address(data)
+
+
+def _mac_address(data):
     address = data.strip().replace("-", ":").lower() if isinstance(data, str) else ""
     return address if re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address) else ""
 
@@ -86,6 +99,7 @@ def _model_name(value):
     if value is None or value == "":
         return ""
     if (not isinstance(value, str) or not value.strip() or value.endswith("/")
+            or any(part in {".", ".."} for part in value.split("/"))
             or any(ord(char) < 32 or ord(char) == 127 for char in value)):
         return None
     try:
@@ -113,6 +127,7 @@ class Telemetry:
     filament: float | None
     fraction: float | None
     raw: dict
+    bed: float | None = None
 
     @classmethod
     def parse(cls, data):
@@ -129,7 +144,8 @@ class Telemetry:
                    _active_model(data), number(data.get("temperature")),
                    number(data.get("targetTemperature")), number(data.get("printSeconds")),
                    number(data.get("estimatedTime")), number(data.get("filamentUsed")), fraction,
-                   {key: value for key, value in data.items() if key != "securityCode"})
+                   {key: value for key, value in data.items() if key != "securityCode"},
+                   number(data.get("temperature_bed")))
 
     @property
     def ready_signature(self):

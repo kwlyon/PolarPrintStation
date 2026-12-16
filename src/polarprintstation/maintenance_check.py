@@ -10,6 +10,7 @@ import sys
 from time import monotonic
 
 from .commissioning import read_commissioning
+from .firmware import adapter_for
 from .protocol import ACTIVE, Telemetry, parse_identity
 from .storage import printer_address
 from .transport import NativeTransport
@@ -26,7 +27,8 @@ def inspect_state(status, identity, serial, commissioning, *, print_enabled=Fals
             or any(word in text for word in ("printing", "heating", "slicing", "paused", "filament change"))
             and not any(word in text for word in ("complete", "finished", "canceled", "cancelled", "failed"))):
         return "active"
-    if status.file is not None and identity and (not serial or identity[0].casefold() == serial.casefold()):
+    if (status.file is not None and identity and adapter_for(identity[1]).supported
+            and (not serial or identity[0].casefold() == serial.casefold())):
         rules = commissioning.get((identity[0].casefold(), identity[1]))
         if rules and status.state(rules.ready, rules.complete, print_enabled=print_enabled) in {"Ready", "Completed"}:
             return "idle"
@@ -51,7 +53,7 @@ def probe(address, serial, commissioning):
         identity = status = None
         state = "unknown"
         disconnected = False
-        print_enabled = False
+        print_enabled = None
         while monotonic() < deadline:
             try:
                 event, data = events.get(timeout=max(0.01, deadline - monotonic()))
@@ -63,14 +65,14 @@ def probe(address, serial, commissioning):
             if event == "getVersion":
                 identity = parse_identity(data)
             elif event == "statusUpdate":
-                status = Telemetry.parse(data)
+                status = adapter_for(identity[1]).status(data) if identity else Telemetry.parse(data)
             else:
                 print_enabled = event == "enablePrintFileUI"
-            state = inspect_state(status, identity, serial, commissioning, print_enabled=print_enabled)
+            state = inspect_state(status, identity, serial, commissioning, print_enabled=print_enabled is True)
             if state == "active":
                 print("ACTIVE PRINT DETECTED", flush=True)
                 return state
-        return "unknown" if disconnected else state
+        return "unknown" if disconnected or print_enabled is False else state
     except Exception:
         return "unknown"
     finally:

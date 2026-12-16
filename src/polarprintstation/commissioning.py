@@ -6,18 +6,21 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .protocol import BLANK_READY, NATIVE_PROFILES, number
+from .protocol import BLANK_READY, NATIVE_PROFILES, label, number
 
 DEMO_PROFILES = tuple(NATIVE_PROFILES)
 PROFILE_ORDER = ("200 Center", "320 Center", "200 Radius", "320 Radius")
 DEFAULT_DIAMETER = 190
 DEFAULT_HEIGHT = 140
+DEFAULT_HEATER_CEILING = 200
 CONTROL_LABELS = {
     "pause": "Pause", "resume": "Resume", "cold_pause": "Cold pause", "stop": "Stop print",
+    "resume_cold_pause": "Resume from cold pause", "resume_filament": "Resume after filament change",
     "filament": "Change filament", "set_temperature": "Set extruder temperature",
     "heater_off": "Turn off heater", "home": "Home and center", "z_up": "Raise Z",
     "wizard": "Calibration wizard", "zcal": "Calibrate Z", "xcal": "Calibrate X",
-    "ycal": "Calibrate Y", "offsets": "Read offsets", "camera": "Toggle printer camera",
+    "ycal": "Calibrate Y", "offsets": "Read offsets", "reload_offsets": "Reload saved settings (M501)",
+    "camera": "Toggle printer camera",
     "console": "Send allowlisted diagnostic G-code", "delete": "Delete a stored STL",
     "estimate_seconds": "Display verified time estimates in seconds",
 }
@@ -30,6 +33,7 @@ VERIFICATION = {
     "idle": "I verified this unit's identity and observed it idle with a clear plate.",
     "dimensions": "I measured the printable diameter and height and confirmed the limits above.",
     "native_print": "I reviewed the selected profiles and verified their native printing under supervision.",
+    "heater_limit": "I physically verified the selected extruder temperature ceiling.",
     "controls": "I supervised a check of each selected control and confirmed its behavior.",
     "completion": "I observed this completion status after a supervised native print.",
 }
@@ -46,6 +50,7 @@ class Commissioning:
     height: float | None
     max_temperature: float | None
     settings: frozenset
+    control_protocol: str = ""
 
     def allows(self, control):
         return control in self.settings or any(
@@ -79,7 +84,8 @@ class Commissioning:
         if any(record.get(key) is not None and (value is None or value <= 0)
                for key, value in zip(("diameter_mm", "height_mm", "max_temperature_c"), limits)):
             raise ValueError("Invalid commissioning limits")
-        return cls(serial, firmware.strip(), ready, complete, profiles, *limits, frozenset(record.get("controls", [])))
+        return cls(serial, firmware.strip(), ready, complete, profiles, *limits,
+                   frozenset(record.get("controls", [])), label(record.get("control_protocol")))
 
 
 def read_commissioning(path: Path):
@@ -133,11 +139,20 @@ def write_commissioning(path: Path, record):
 
 
 def commissioning_identity(view):
-    if (view and view.online and view.session is not None and view.serial and view.firmware
+    if (view and view.online and view.session is not None and view.serial and view.adapter.supported
             and not view.identity_conflict and view.printer.enabled
             and (not view.printer.serial or view.serial.casefold() == view.printer.serial.casefold())):
         return view.session, view.serial.casefold(), view.firmware
     return None
+
+
+def idle_signatures(view, saved=None):
+    known = {BLANK_READY, (0, "idle"), (0, "ready")}
+    if view.simulated:
+        known.add((0, "demo ready"))
+    if saved:
+        known.add(saved.ready)
+    return known
 
 
 def observed_idle(view, saved=None):
@@ -145,11 +160,7 @@ def observed_idle(view, saved=None):
         return None
     telemetry = view.telemetry
     signature = telemetry.ready_signature
-    known = {BLANK_READY, (0, "idle"), (0, "ready")}
-    if view.simulated:
-        known.add((0, "demo ready"))
-    if saved:
-        known.add(saved.ready)
+    known = idle_signatures(view, saved)
     if signature in known and telemetry.state(signature, print_enabled=view.print_disabled is False) == "Ready":
         return telemetry.code, telemetry.progress
     return None
@@ -165,7 +176,11 @@ def verified_commissioning(view, identity, available, saved, draft, checked):
     record = {**draft, "serial": view.serial, "firmware": view.firmware, "ready": list(ready)}
     if view.mac:
         record["mac"] = view.mac
+    record["control_protocol"] = view.firmware
     entry = Commissioning.from_record(record)
+    unsupported = {control for control in CONTROL_LABELS if entry.allows(control)} - view.adapter.controls
+    if unsupported:
+        raise ValueError("Unsupported controls for this firmware: " + ", ".join(sorted(unsupported)))
     if entry.diameter is None or entry.height is None:
         raise ValueError("Confirm a measured printable diameter and height.")
     previously_approved = set(saved.profiles) if saved else set()
@@ -177,8 +192,10 @@ def verified_commissioning(view, identity, available, saved, draft, checked):
     required = {"idle", "dimensions", "native_print"}
     if any(entry.allows(control) for control in CONTROL_LABELS):
         required.add("controls")
-    if (entry.allows("set_temperature") or entry.allows("heater_off")) and entry.max_temperature is None:
-        raise ValueError("Set the verified temperature ceiling before approving heater controls.")
+    if entry.allows("set_temperature") or entry.allows("heater_off"):
+        if entry.max_temperature is None:
+            raise ValueError("Set the verified temperature ceiling before approving heater controls.")
+        required.add("heater_limit")
     if entry.complete and entry.complete != (saved.complete if saved else None):
         if entry.complete[0] < 0 or entry.complete[0] in {0, 1, 3, 4, 8, 9, 10}:
             raise ValueError("Use an observed terminal signature for completion.")

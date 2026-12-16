@@ -17,9 +17,11 @@ from uuid import uuid4
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 from polarprintstation.station_lock import marker_path, station_lock
+from polarprintstation.updates import GUI_PROMPT
 
 MOUNT = Path("/data")
 DATABASES = tuple(Path(profile) / "station.sqlite3" for profile in ("live", "demo"))
+gui_prompts = False
 
 
 def command(*args, **options):
@@ -129,8 +131,12 @@ def restore_databases(backup, data, selected):
 
 
 def confirm(prompt, token):
+    if gui_prompts:
+        print(GUI_PROMPT + json.dumps({"prompt": prompt, "token": token}), flush=True)
+    else:
+        print(f"{prompt}\nType {token} to continue: ", end="", flush=True)
     try:
-        response = input(f"{prompt}\nType {token} to continue: ")
+        response = input()
     except EOFError as error:
         raise RuntimeError("An interactive operator terminal is required.") from error
     if response != token:
@@ -424,6 +430,9 @@ def update(args, data, releases, link, rollback, journal, probe_python):
         confirm("Roll back PolarPrintStation?", "ROLLBACK")
     else:
         head, revision = choose_revision(args.local or args.action == "install")
+        expected = getattr(args, "expected_commit", None)
+        if expected and revision != expected:
+            raise RuntimeError("The available release changed after you checked. Check for updates again.")
         installed = read_json(Path(previous["path"]).parent / "release.json") if previous["kind"] == "managed" else None
         if installed and installed["commit"] == revision and head == revision:
             launchers(data, link)
@@ -476,17 +485,21 @@ def update(args, data, releases, link, rollback, journal, probe_python):
 
 
 def main():
+    global gui_prompts
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("update", "install"))
     parser.add_argument("--data-dir", type=Path, default=Path("/data/Printing/PolarPrintStation"))
     parser.add_argument("--printer-network", default="192.168.10.0/24")
     parser.add_argument("--wheelhouse", type=Path)
+    parser.add_argument("--expected-commit", help=argparse.SUPPRESS)
+    parser.add_argument("--gui-prompts", action="store_true", help=argparse.SUPPRESS)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--local", action="store_true", help="Use committed HEAD without fetching")
     group.add_argument("--rollback", action="store_true", help="Activate the previous installation")
     group.add_argument("--recover", action="store_true", help="Undo an interrupted cutover")
     parser.add_argument("--launcher", action="store_true", help="Hold the menu-launched terminal open")
     args = parser.parse_args()
+    gui_prompts = args.gui_prompts
     try:
         run(args)
         return 0

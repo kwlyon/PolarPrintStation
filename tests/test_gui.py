@@ -115,6 +115,14 @@ class GuiTest(unittest.TestCase):
         from polarprintstation.mesh import Mesh, write_stl
 
         application = QApplication.instance() or QApplication([])
+
+        def wait_until(predicate, failure):
+            deadline = monotonic() + 4
+            while not predicate():
+                if monotonic() >= deadline:
+                    self.fail(f"{failure}. Last station message: {window.last_notice}")
+                QTest.qWait(10)
+
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -122,27 +130,28 @@ class GuiTest(unittest.TestCase):
             window = Window(path, IPv4Network("192.168.10.0/24"), True, lock)
             try:
                 window.show()
-                QTest.qWait(650)
                 self.assertEqual(len(window.cards), 3)
                 self.assertTrue(all(view.simulated for view in window.views.values()))
-                self.assertTrue(all(view.state == "Ready" for view in window.views.values()))
+                wait_until(lambda: all(view.state == "Ready" and view.files_at > 0
+                                       for view in window.views.values()), "Demo printers did not become ready")
                 window._open_printer("demo-1")
                 self.assertIn("SIMULATED", window.detail.title.text())
                 mesh = Mesh((((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 1.0)),))
                 model = path / "preview.stl"
                 write_stl(model, mesh)
+                # Navigation must populate profiles even if the periodic refresh has not run.
+                window.timer.stop()
                 window._show(1)
+                self.assertIn("200 Center", [window.prep.profile.itemText(i)
+                                            for i in range(window.prep.profile.count())])
                 window.prep.load_model(model)
-                for _ in range(20):
-                    QTest.qWait(100)
-                    if not window.activity:
-                        break
+                wait_until(lambda: window.prep.model is not None and not window.activity,
+                           "Model preview did not finish")
                 window.prep.stage_model()
-                for _ in range(20):
-                    QTest.qWait(100)
-                    if not window.activity:
-                        break
-                window._render()
+                wait_until(lambda: bool(window.store.jobs()), "Staged model did not reach the queue database")
+                self.assertEqual(window.stack.currentIndex(), 2)
+                window.timer.start()
+                wait_until(lambda: window.table.rowCount() > 0, "Queue view did not render the saved job")
                 self.assertEqual(window.table.rowCount(), 1)
                 self.assertEqual(window.store.jobs()[0].state, "Queued")
                 self.assertFalse(window.store.occupied("demo-1"))

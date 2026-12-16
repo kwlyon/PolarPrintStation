@@ -1,5 +1,15 @@
 # Project status
 
+## 0.4.0 firmware adapters and queue maintenance
+
+Compared the supplied original browser interfaces and Socket.IO bundles. Firmware 17.10.11 keeps its existing protocol. Firmware 1.4.01 uses separate resume actions, approved legacy G-code translations, relative STL normalization and HTTP camera access. Unrecognized firmware is diagnostic-only. The original sources show no job-status poll. A manually confirmed legacy reconnect waits for actual status and native permission on the new socket. Temperature samples use their own freshness and never establish job readiness.
+
+Maintenance mode can permanently remove selected eligible records or clear finished jobs. SQLite rechecks the exact selected records inside one transaction. Model files, printer registry, existing commissioning data, the database schema and Debian update safeguards are preserved.
+
+Verification on Windows. The complete discovery run executed 63 tests with 60 passing and three platform-dependent skips for the Git shell, directory symlinks and Linux flock. All six offscreen Qt tests passed eight consecutive runs. Loopback tests verify fresh-session status, legacy camera access and command shapes. No live actuation was used.
+
+Next. Install on eShopStudentHost through **Check for Updates**. Follow [the Polar4 checklist](docs/HARDWARE_TESTING.md#verify-polar4-1401) to confirm the real controller's status cadence, physical reconnect behavior while idle, profile availability, supervised jobs and camera. The actual Polar4 `M105`/target response remains unverified.
+
 ## 0.3.1 Polar4 telemetry
 
 Polar4's firmware 1.4.01 idle capture uses `stl: null`, status 0 and blank progress. The app normalizes the model aliases and the structured MAC response, and trims the stored firmware string before matching commissioning records. The commissioning dialog and dispatch require an explicit empty model. If the controller reports completion without the queued filename, the job stays reserved for operator reconciliation. The registry and database schema are unchanged.

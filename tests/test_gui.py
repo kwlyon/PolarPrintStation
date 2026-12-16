@@ -15,6 +15,119 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 is required for the offscreen GUI test")
 class GuiTest(unittest.TestCase):
+    def test_queue_permanent_deletion_is_maintenance_only_and_refreshes_rows(self):
+        from PyQt5.QtCore import QItemSelectionModel, QLockFile
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from polarprintstation.app import Window
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            lock = QLockFile(str(path / "test.lock"))
+            self.assertTrue(lock.tryLock(0))
+            window = Window(path, IPv4Network("192.168.10.0/24"), True, lock)
+            window.show()
+            try:
+                model = path / "part.stl"
+                model.write_bytes(b"source model")
+                queued = window.store.add_job(model.name, model, "", "200 Center")
+                completed = window.store.add_job("completed.stl", None, "demo-1", "200 Center")
+                canceled = window.store.add_job("canceled.stl", None, "demo-1", "200 Center")
+                unresolved = window.store.add_job("unresolved.stl", None, "demo-1", "200 Center")
+                window.store.transition(completed.id, "Queued", "Completed")
+                window.store.transition(canceled.id, "Queued", "Canceled")
+                window.store.reserve(unresolved.id, "demo-1")
+                window.store.transition(unresolved.id, "Starting", "Needs review")
+                window._show(2)
+                window._render()
+                self.assertTrue(window.delete_selected.isHidden())
+                self.assertTrue(window.delete_finished.isHidden())
+                window._delete_queue_jobs(finished=True)
+                self.assertEqual(len(window.store.jobs()), 4)
+                window._toggle_mode()
+                selection = window.table.selectionModel()
+                for row in (0, 1):
+                    selection.select(window.table.model().index(row, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+                self.assertEqual(len(window._selected_job_ids()), 2)
+                window._jobs_changed()
+                window._render()
+                self.assertEqual(set(window._selected_job_ids()), {queued.id, completed.id})
+                self.assertTrue(window.delete_selected.isEnabled())
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as approval:
+                    window.delete_selected.click()
+                    self.assertIn("delete 2 job", approval.call_args.args[2])
+                    self.assertEqual(window.table.rowCount(), 2)
+                    window.delete_finished.click()
+                    self.assertIn("delete 1 job", approval.call_args.args[2])
+                self.assertEqual(window.table.rowCount(), 1)
+                self.assertEqual(window.store.occupied("demo-1").id, unresolved.id)
+                self.assertEqual(model.read_bytes(), b"source model")
+                window.table.selectRow(0)
+                self.assertFalse(window.delete_selected.isEnabled())
+                window._toggle_mode()
+                self.assertTrue(window.delete_selected.isHidden())
+                self.assertTrue(window.delete_finished.isHidden())
+            finally:
+                window.close()
+                lock.unlock()
+                application.processEvents()
+
+    def test_legacy_commissioning_keeps_draft_across_status_reconnect(self):
+        from dataclasses import replace
+        from PyQt5.QtWidgets import QApplication, QDialog
+        from polarprintstation.commission_dialog import CommissionDialog
+        from polarprintstation.commissioning import verified_commissioning
+        from polarprintstation.printers import Printer, Snapshot
+        from polarprintstation.protocol import Telemetry
+
+        application = QApplication.instance() or QApplication([])
+        printer = Printer("legacy", "Polar4", "192.168.10.104", "P3D01032")
+        status = Telemetry.parse({"status": 0, "progress": "", "stl": None})
+        original = Snapshot(printer, online=True, serial=printer.serial, firmware="1.4.01",
+                            telemetry=status, status_at=monotonic() - 45, print_disabled=False,
+                            session=object())
+        views = [original]
+        approved = []
+        checks = []
+        def save(identity, available, draft, checked):
+            approved.append(verified_commissioning(views[0], identity, available, None, draft, checked))
+        dialog = CommissionDialog(None, lambda: views[0], lambda _: None,
+                                  lambda receive: receive({"200 Center": "layer_height = 0.2"}, {}),
+                                  save, lambda: None, refresh_status=lambda: checks.append("reconnect"),
+                                  refresh_blocker=lambda: views[0].status_refresh_blocker())
+        dialog.show()
+        try:
+            self.assertTrue(dialog.status_refresh.isEnabled())
+            self.assertFalse(dialog.save_button.isEnabled())
+            self.assertFalse(dialog.control_boxes["wizard"].isEnabled())
+            self.assertIn("unsupported", dialog.control_boxes["camera"].text())
+            self.assertEqual(dialog.temperature.value(), 200)
+            dialog.profile_boxes["200 Center"].setChecked(True)
+            dialog.diameter.setValue(185)
+            dialog.checks["dimensions"].setChecked(True)
+            dialog.checks["native_print"].setChecked(True)
+            dialog.status_refresh.click()
+            self.assertEqual(checks, ["reconnect"])
+            views[0] = replace(original, online=False)
+            dialog.refresh()
+            views[0] = replace(original, session=object(), status_at=monotonic(), print_disabled=None)
+            dialog.refresh()
+            self.assertFalse(dialog.save_button.isEnabled())
+            views[0] = replace(views[0], print_disabled=False)
+            dialog.refresh()
+            self.assertTrue(dialog.save_button.isEnabled())
+            self.assertTrue(dialog.checks["native_print"].isChecked())
+            self.assertEqual(dialog.diameter.value(), 185)
+            dialog.checks["idle"].setChecked(True)
+            dialog.save_button.click()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            self.assertEqual(approved[0]["ready"], [0, ""])
+            self.assertEqual(approved[0]["controls"], [])
+            self.assertIsNone(approved[0]["max_temperature_c"])
+        finally:
+            dialog.close()
+            application.processEvents()
+
     def test_update_helper_requires_printer_confirmation_and_restarts(self):
         from PyQt5.QtCore import QProcess
         from PyQt5.QtTest import QTest

@@ -21,3 +21,6 @@
 - [ ] Install 0.3.0 on eShopStudentHost and verify a subsequent upgrade through the maintenance GUI.
 - [x] Normalize Polar4's 1.4.01 identity and active model responses and test commissioning, dispatch, completion, stop, reconciliation and the update gate.
 - [ ] Upgrade through **Check for Updates**, then supervise Polar4 profile discovery and capture its original print and stop command forms and terminal telemetry before approving those operations.
+- [x] Compare both captured browser clients. Add firmware adapters, guarded legacy status refresh, separate thermal timestamps, camera fallback and supervised control routing.
+- [x] Add transactional maintenance-only queue deletion with offscreen and SQLite regression coverage.
+- [ ] On eShopStudentHost, use the 0.4.0 Polar4 checklist to verify repeated idle reconnect snapshots, camera and profiles, native job progression and controller target evidence.

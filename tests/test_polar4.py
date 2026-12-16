@@ -9,8 +9,9 @@ import unittest
 from unittest.mock import Mock
 
 from polarprintstation.commissioning import (
-    commissioning_identity, observed_idle, read_commissioning, verified_commissioning, write_commissioning,
+    Commissioning, commissioning_identity, observed_idle, read_commissioning, verified_commissioning, write_commissioning,
 )
+from polarprintstation.firmware import DIAGNOSTIC, LEGACY, MODERN, adapter_for
 from polarprintstation.jobs import Dispatch
 from polarprintstation.maintenance_check import inspect_state
 from polarprintstation.printers import Printer, PrinterWorker, validate_action
@@ -21,7 +22,9 @@ from polarprintstation.storage import Store
 POLAR4 = Printer("polar4", "Polar4", "192.168.10.104", "P3D01032")
 VERSION = [{"currentVersion": "1.4.01\n", "latestPolar3dVersion": "", "serialNumber": "P3D01032"}]
 MAC = [{"wlan0MAC": "02:00:00:00:00:04"}]  # Captured shape with a fixture address.
-IDLE = {"status": 0, "progress": "", "temperature": "21.2", "jobID": 0, "stl": None, "config": None}
+IDLE = {"status": 0, "progress": "", "progressDetail": "", "estimatedTime": 0, "filamentUsed": 0,
+        "startTime": 0, "printSeconds": 0, "bytesRead": 0, "fileSize": 0, "temperature": 0,
+        "jobID": 0, "stl": None, "config": None, "sliceDetails": ""}
 FILE = "fixture.stl"
 
 
@@ -42,6 +45,7 @@ class Polar4Tests(unittest.TestCase):
         self.worker._event("getMAC", MAC)
         self.worker._event("getStlFiles", [{"name": FILE}])
         self.worker._event("statusUpdate", IDLE)
+        self.worker._event("temperature", "21.2")
         self.assertIsNone(observed_idle(self.worker.snapshot))
         self.worker._event("enablePrintFileUI", None)
 
@@ -55,10 +59,10 @@ class Polar4Tests(unittest.TestCase):
     def commission(self, controls=(), complete=None):
         view = self.worker.snapshot
         draft = {"ready": (0, ""), "diameter_mm": 190, "height_mm": 140,
-                 "profiles": ["200 Center"], "controls": controls, "complete": complete}
+                 "profiles": ["200 Center"], "controls": controls, "complete": complete, "max_temperature_c": 200}
         record = verified_commissioning(
             view, commissioning_identity(view), {"200 Center": "layer_height = 0.2"}, None, draft,
-            {"idle", "dimensions", "native_print", "controls", "completion"},
+            {"idle", "dimensions", "native_print", "controls", "completion", "heater_limit"},
         )
         entry = write_commissioning(self.commissioning_path, record)
         self.worker.profiles.update(read_commissioning(self.commissioning_path))
@@ -75,7 +79,8 @@ class Polar4Tests(unittest.TestCase):
     def test_captured_idle_mac_and_version_allow_supervised_commissioning(self):
         view = self.worker.snapshot
         self.assertEqual((view.serial, view.firmware, view.mac), ("P3D01032", "1.4.01", "02:00:00:00:00:04"))
-        self.assertEqual(view.telemetry.current, 21.2)
+        self.assertIsNone(view.telemetry.current)
+        self.assertEqual(view.actual_temperature(), 21.2)
         self.assertIsNone(view.telemetry.raw["stl"])
         self.assertNotIn("file", view.telemetry.raw)
         self.assertEqual(observed_idle(view), (0, ""))
@@ -202,3 +207,112 @@ class Polar4Tests(unittest.TestCase):
                                                rules, print_enabled=True), expected)
         stale = replace(self.worker.snapshot, status_at=monotonic() - 60)
         self.assertIsNone(observed_idle(stale))
+
+    def test_adapters_select_exact_firmware_and_validate_relative_stl_names(self):
+        self.assertIs(adapter_for(" 1.4.01\r\n"), LEGACY)
+        self.assertIs(adapter_for("17.10.11"), MODERN)
+        self.assertIs(adapter_for("17.10.11-beta"), DIAGNOSTIC)
+        files = [
+            {"name": FILE, "path": "public/files/stl/" + FILE},
+            {"name": "public/files/stl/other.stl"},
+            {"path": "files/stl/third.STL"},
+            {"name": "public/files/stl/../wrong.stl"},
+            {"name": "http://example.invalid/fake.stl"},
+        ]
+        self.assertEqual(LEGACY.files(files), (FILE, "other.stl", "third.STL"))
+        self.assertEqual(MODERN.files(files), (FILE,))
+        self.assertEqual(LEGACY.status(dict(IDLE, stl="public/files/stl/" + FILE)).file, FILE)
+        self.assertIsNone(LEGACY.status(dict(IDLE, stl="public/files/stl/../" + FILE)).file)
+        self.assertEqual(MODERN.status({"status": 0, "progress": "Idle", "file": None,
+                                       "targetTemperature": "190", "temperature_bed": "22"}).bed, 22)
+        self.assertEqual(parse_mac([{"eth0MAC": "02:00:00:00:00:09"}]), "02:00:00:00:00:09")
+
+    def test_actual_temperature_cannot_refresh_job_status_or_invent_a_target(self):
+        self.commission(controls=["set_temperature"])
+        before = self.worker.snapshot.status_at
+        self.worker._command("heat", 195, True)
+        self.assertEqual(self.worker.snapshot.last_requested_target, 195)
+        self.assertIsNone(self.worker.snapshot.controller_target)
+        self.worker._event("cmdResponse", "ok T:21.2 /195.0")
+        self.assertIsNone(self.worker.snapshot.controller_target)
+        stale = monotonic() - 60
+        self.worker._update(status_at=stale)
+        self.worker._event("temperature", "21.2")
+        self.assertGreater(before, self.worker.snapshot.status_at)
+        self.assertFalse(self.worker.snapshot.fresh())
+        self.assertEqual(self.worker.snapshot.actual_temperature(), 21.2)
+        self.assertIsNone(self.worker.snapshot.actual_temperature(monotonic() + 60))
+        self.worker._event("statusUpdate", IDLE, received_at=stale)
+        self.assertEqual(self.worker.snapshot.status_at, stale)
+        self.assertFalse(self.worker.snapshot.fresh())
+
+    def test_legacy_wire_controls_require_individual_verified_wire_approvals(self):
+        entry = self.commission(controls=["home", "z_up", "set_temperature", "heater_off", "reload_offsets",
+                                         "resume", "resume_cold_pause", "resume_filament", "pause", "filament"])
+        view = self.worker.snapshot
+        previous = replace(view, commissioning=replace(entry, control_protocol=""))
+        with self.assertRaisesRegex(RuntimeError, "enabled"):
+            validate_action(previous, "home", maintenance=True)
+        for action, payload, commands in (
+            ("home", None, (("gCode", "G28"), ("gCode", "G28"), ("gCode", "G0 X0 Z0 F300"))),
+            ("z_up", None, (("gCode", "G91"), ("gCode", "G0 Z10 F300"), ("gCode", "G90"))),
+            ("heat", 195, (("gCode", "M104 S195"), ("gCode", "M106 S255"))),
+            ("heater_off", None, (("gCode", "M104 S0\nM107"),)),
+            ("reload_offsets", None, (("gCode", "M501"),)),
+        ):
+            with self.subTest(action=action):
+                self.assertEqual(validate_action(view, action, payload, maintenance=True), commands)
+                with self.assertRaisesRegex(RuntimeError, "maintenance"):
+                    validate_action(view, action, payload)
+        with self.assertRaisesRegex(ValueError, "approved limits"):
+            validate_action(view, "heat", 201, maintenance=True)
+        for action in ("camera", "zcal", "wizard", "offsets"):
+            with self.assertRaisesRegex(RuntimeError, "enabled"):
+                validate_action(view, action, maintenance=True)
+        for code, event in ((4, "resumeJob"), (9, "resumeColdPause"), (10, "resumeChangeFilament")):
+            with self.subTest(code=code):
+                telemetry = LEGACY.status(dict(IDLE, status=code, stl=FILE))
+                self.assertEqual(validate_action(replace(view, telemetry=telemetry), "resume"), ((event, None),))
+                modern = replace(view, firmware="17.10.11", telemetry=telemetry)
+                self.assertEqual(validate_action(modern, "resume"), (("resumeJob", None),))
+                if code != 4:
+                    with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                        validate_action(replace(previous, telemetry=telemetry), "resume")
+
+    def test_unknown_firmware_rejects_existing_commissioning_and_actuation(self):
+        old = Commissioning.from_record({"serial": POLAR4.serial, "firmware": "future", "ready": [0, ""],
+                                         "profiles": ["200 Center"], "controls": ["stop"]})
+        self.worker.profiles[(POLAR4.serial.casefold(), "future")] = old
+        self.worker._event("getVersion", [{"serialNumber": POLAR4.serial, "currentVersion": "future"}])
+        self.worker._event("statusUpdate", IDLE)
+        self.worker._event("getStlFiles", [{"name": FILE}])
+        self.worker._event("enablePrintFileUI", None)
+        view = self.worker.snapshot
+        self.assertIsNone(commissioning_identity(view))
+        self.assertIsNone(view.commissioning)
+        self.assertEqual(view.state, "Diagnostics only")
+        with self.assertRaisesRegex(RuntimeError, "diagnostics only"):
+            validate_action(view, "start", (FILE, "200 Center"))
+        with self.assertRaisesRegex(RuntimeError, "diagnostics only"):
+            validate_action(view, "stop")
+
+    def test_status_refresh_requires_maintenance_and_inactive_controller_evidence(self):
+        self.commission()
+        self.worker._event("statusUpdate", dict(IDLE, status=3, stl=FILE), received_at=monotonic() - 60)
+        view = self.worker.snapshot
+        with self.assertRaisesRegex(RuntimeError, "does not establish an idle"):
+            self.worker._command("refresh_status", view.session, True)
+        self.worker._event("statusUpdate", IDLE, received_at=monotonic() - 60)
+        with self.assertRaisesRegex(RuntimeError, "maintenance"):
+            self.worker._command("refresh_status", view.session, False)
+        with self.assertRaisesRegex(RuntimeError, "maintenance"):
+            self.worker._command("refresh_status", object(), True)
+        self.worker._command("refresh_status", view.session, True)
+        self.assertFalse(self.worker.snapshot.online)
+        self.worker._event("connected", None)
+        self.worker._event("getVersion", VERSION)
+        self.worker._event("temperature", "21.2")
+        self.worker._event("enablePrintFileUI", None)
+        self.assertIsNone(observed_idle(self.worker.snapshot))
+        self.worker._event("statusUpdate", IDLE)
+        self.assertEqual(observed_idle(self.worker.snapshot), (0, ""))

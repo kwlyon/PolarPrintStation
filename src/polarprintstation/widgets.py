@@ -3,7 +3,7 @@
 import json
 from time import monotonic
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QItemSelectionModel, QRectF, QSignalBlocker, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PyQt5.QtCore import QPointF
 from PyQt5.QtWidgets import (
@@ -159,6 +159,7 @@ class PrinterCard(QFrame):
         self.state = label()
         self.feed = Feed(118)
         self.measurements = label()
+        self.measurements.setWordWrap(True)
         self.activity = label()
         self.activity.setWordWrap(True)
         self.progress = QProgressBar()
@@ -178,7 +179,12 @@ class PrinterCard(QFrame):
         self.state.setStyleSheet(f"color: {color}; font-weight: 600;")
         self.feed.show_image(image, caption)
         t = view.telemetry
-        self.measurements.setText(f"Extruder {temperature(view.latest_temperature if view.latest_temperature is not None else t.current if t else None)}  /  Target {temperature(t.target if t else None)}")
+        actual = view.actual_temperature()
+        target = view.controller_target
+        text = f"Extruder {temperature(actual)} / Controller target {temperature(target) if target is not None else 'unknown'}"
+        if view.last_requested_target is not None:
+            text += f" / Last requested {temperature(view.last_requested_target)}"
+        self.measurements.setText(text)
         estimate_known = view.simulated or (view.commissioning and "estimate_seconds" in view.commissioning.settings)
         remaining = max(0, t.estimate - t.elapsed) if estimate_known and t and t.estimate and t.elapsed is not None else None
         self.activity.setText(f"{t.file or 'No reported file' if t else 'No reported file'}   ·   "
@@ -215,7 +221,7 @@ class Detail(QWidget):
         right.addWidget(self.files, 2)
         panel = QGridLayout()
         for index, (action, title) in enumerate((
-            ("refresh", "Refresh files"), ("upload", "Upload STL"), ("queue", "Queue STL"),
+            ("refresh", "Refresh files"), ("refresh_status", "Refresh printer status"), ("upload", "Upload STL"), ("queue", "Queue STL"),
             ("pause", "Pause"), ("resume", "Resume"), ("cold_pause", "Cold pause"),
             ("stop", "Stop print"), ("maintenance", "Service tools"), ("commission", "Commission Printer"),
         )):
@@ -251,7 +257,8 @@ class Detail(QWidget):
             if selected in view.files:
                 self.files.setCurrentRow(view.files.index(selected))
         for key, widget in self.controls.items():
-            widget.setVisible(key not in {"maintenance", "commission"} or allowed.get(key, False))
+            if key != "refresh_status":
+                widget.setVisible(key not in {"maintenance", "commission"} or allowed.get(key, False))
             widget.setEnabled(allowed.get(key, False))
         self.commission_notice.setVisible(allowed.get("commission", False))
         data = dict(view.telemetry.raw) if view.telemetry else {}
@@ -259,6 +266,10 @@ class Detail(QWidget):
         data["Connection"] = "Connected" if view.online else "Disconnected"
         data["Status age (s)"] = int(age) if age < 86400 else None
         data["Controller state"] = view.state
+        data["Measured extruder (°C)"] = view.actual_temperature()
+        data["Controller target (°C)"] = view.controller_target
+        data["Last requested target (°C)"] = view.last_requested_target
+        data["Reported bed (°C)"] = view.telemetry.bed if view.fresh() else None
         diagnostics = json.dumps(data, indent=2, ensure_ascii=False)
         if view.messages:
             diagnostics += "\n\n" + "\n".join(view.messages)
@@ -300,8 +311,12 @@ class PrinterEditor(QDialog):
 
 
 def render_jobs(table, jobs, printer_names):
+    selection = table.selectionModel()
+    keys = {table.item(index.row(), 0).data(Qt.UserRole) for index in selection.selectedRows()}
     selected = table.currentItem()
     key = selected.data(Qt.UserRole) if selected else None
+    blocked = QSignalBlocker(table)
+    table.clearSelection()
     table.setRowCount(len(jobs))
     for row, job in enumerate(jobs):
         destination = job.assigned or job.target
@@ -313,5 +328,8 @@ def render_jobs(table, jobs, printer_names):
             item.setData(Qt.UserRole, job.id)
             item.setToolTip(value)
             table.setItem(row, column, item)
+        if job.id in keys:
+            selection.select(table.model().index(row, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
         if job.id == key:
-            table.selectRow(row)
+            table.setCurrentCell(row, 0, QItemSelectionModel.NoUpdate)
+    del blocked

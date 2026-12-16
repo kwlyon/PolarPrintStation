@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added separate adapters for Polar3D firmware 17.10.11 and 1.4.01. Unrecognized firmware allows diagnostics only.
+- Added Polar4's individually commissioned legacy resume, heater, homing, Z and saved-settings controls, and HTTP camera stream with snapshot fallback.
+- Added a maintenance status reconnect for stale legacy sessions. Readiness still requires a real status packet and fresh native authorization. Actual extruder temperature, controller target and last requested target are shown separately.
+- Added **Delete Permanently** for selected eligible queue rows and **Clear Finished Jobs** in maintenance. Both validate the confirmed set transactionally and keep staged and printer-stored models.
+
 ## 0.3.1
 
 - Recognize firmware 1.4.01's `stl` telemetry and structured MAC response, and match commissioning records even when the firmware string ends with a newline.

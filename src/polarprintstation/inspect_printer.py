@@ -7,7 +7,8 @@ from pathlib import Path
 from queue import Empty, Queue
 from time import monotonic
 
-from .protocol import NATIVE_PROFILES, QUERIES, Telemetry
+from .firmware import adapter_for
+from .protocol import NATIVE_PROFILES, QUERIES, parse_identity
 from .storage import printer_address
 from .transport import NativeTransport, retrieve_onboard_profiles
 
@@ -39,6 +40,7 @@ def main(argv=None):
         parser.error(str(error))
     inbox = Queue()
     transport = NativeTransport(address)
+    adapter = adapter_for("")
     try:
         transport.connect(lambda event, payload: inbox.put((event, payload)))
         deadline = monotonic() + args.seconds
@@ -50,8 +52,14 @@ def main(argv=None):
             if event == "connected":
                 for query in QUERIES:
                     transport.send(query)
+            elif event == "getVersion":
+                identity = parse_identity(payload)
+                if identity:
+                    adapter = adapter_for(identity[1])
+                    if adapter.camera_toggle:
+                        transport.send("checkCamera")
             elif event == "statusUpdate":
-                parsed = Telemetry.parse(payload)
+                parsed = adapter.status(payload)
                 payload = parsed.raw if parsed else "<malformed telemetry>"
             elif event == "disconnected":
                 print(json.dumps({"event": event}))

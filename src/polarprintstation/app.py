@@ -19,7 +19,7 @@ from PyQt5.QtGui import QImageReader
 from PyQt5.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QMainWindow, QMessageBox,
-    QProgressBar, QScrollArea, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
+    QPlainTextEdit, QProgressBar, QScrollArea, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
 )
 
 from .cameras import Camera
@@ -205,6 +205,11 @@ class Window(QMainWindow):
             controls.addWidget(control)
         controls.addStretch()
         queue_layout.addLayout(controls)
+        self.start_reasons = QPlainTextEdit()
+        self.start_reasons.setReadOnly(True)
+        self.start_reasons.setAccessibleName("Print start requirements")
+        self.start_reasons.setMaximumHeight(108)
+        queue_layout.addWidget(self.start_reasons)
         queue_layout.addWidget(label("¹ Filament uses the value reported by the printer.", "subtle"))
         self.stack.addWidget(queue)
         detail_page = QWidget()
@@ -685,7 +690,23 @@ class Window(QMainWindow):
         pending = bool(job and job.state == "Queued")
         for title in ("Move up", "Move down", "Cancel pending"):
             self.queue_buttons[title].setEnabled(pending)
-        self.queue_buttons["Confirm plate & start"].setEnabled(pending and bool(self.dispatch.candidates(job)))
+        options = self.dispatch.start_options(job) if pending else {}
+        can_start = pending and any(not reasons for reasons in options.values())
+        self.queue_buttons["Confirm plate & start"].setEnabled(can_start)
+        if can_start:
+            details = ""
+        elif not job:
+            details = "Select a queued job to start."
+        elif not pending:
+            details = f"This job is {job.state.lower()}. Only queued jobs can start."
+        elif not options:
+            details = "The assigned printer is unavailable." if job.target else "There are no configured printers."
+        else:
+            details = "\n".join(f"{self.views[key].printer.name} — {'. '.join(reasons)}."
+                                for key, reasons in options.items())
+        if details != self.start_reasons.toPlainText():
+            self.start_reasons.setPlainText(details)
+        self.start_reasons.setVisible(bool(details))
         self.queue_buttons["Retry"].setEnabled(bool(job and job.state in {"Failed", "Canceled"}))
         self.queue_buttons["Reconcile"].setEnabled(bool(job and job.state == "Needs review"))
 
@@ -739,14 +760,11 @@ class Window(QMainWindow):
             return
         candidates = self.dispatch.candidates(job)
         if not candidates:
-            self.notice("No compatible ready printer. Check the assigned printer and print profile.")
+            self._queue_control_states()
             return
         if job.local_path:
             volumes = [(key, self.views[key].commissioning.diameter, self.views[key].commissioning.height)
                        for key in candidates]
-            if not any(diameter and height for _, diameter, height in volumes):
-                self.notice("This printer needs a measured build volume before preparing local STL jobs")
-                return
             def check():
                 path = Path(job.local_path).resolve()
                 if not path.is_relative_to(self.jobs_dir.resolve()):

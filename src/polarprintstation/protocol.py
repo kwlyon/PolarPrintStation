@@ -18,6 +18,7 @@ INCOMING = (
 )
 ACTIVE = frozenset({"Heating", "Slicing", "Printing", "Paused", "Cold paused", "Filament change"})
 PAUSED = frozenset({"Paused", "Cold paused", "Filament change"})
+BLANK_READY = (0, "")
 
 
 def number(value):
@@ -105,7 +106,20 @@ class Telemetry:
                    number(data.get("estimatedTime")), number(data.get("filamentUsed")), fraction,
                    {key: value for key, value in data.items() if key != "securityCode"})
 
-    def state(self, ready=None, complete=None):
+    @property
+    def ready_signature(self):
+        # The parser also normalizes missing and malformed progress to an empty label.
+        progress = self.progress.casefold()
+        if not progress and self.raw.get("progress") != "":
+            progress = None
+        return self.code, progress
+
+    def idle_file_clear(self, ready):
+        if ready == BLANK_READY:
+            return "file" in self.raw and self.raw["file"] in (None, "") and not self.file
+        return not self.file
+
+    def state(self, ready=None, complete=None, *, print_enabled=False):
         text = self.progress.casefold()
         if "serial connection" in text:
             return "Controller not ready"
@@ -121,7 +135,8 @@ class Telemetry:
         associated = {3: "Printing", 4: "Paused", 9: "Cold paused", 10: "Filament change"}
         if self.code in associated:
             return associated[self.code]
-        if ready and signature == ready and not self.file:
+        if (ready and self.ready_signature == ready and self.idle_file_clear(ready)
+                and (ready != BLANK_READY or print_enabled)):
             return "Ready"
         return "Unknown"
 

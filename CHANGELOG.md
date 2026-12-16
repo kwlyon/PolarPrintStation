@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Accept the commissioned Polar1 blank idle signature when the native firmware explicitly enables print start. Preserve signature matching for Polar2's `Idle` response.
+- Show each printer's dispatch blockers below the queue controls when a selected job cannot start.
+
 ## 0.2.0
 
 - Added a Debian updater with Git fast-forward support, printer activity checks, full data snapshots, tested release staging, rollback and interruption recovery.

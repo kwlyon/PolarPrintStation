@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from .protocol import NATIVE_PROFILES, number
+from .protocol import BLANK_READY, NATIVE_PROFILES, number
 
 DEMO_PROFILES = tuple(NATIVE_PROFILES)
 
@@ -25,10 +25,13 @@ class Commissioning:
     def from_record(cls, record):
         def signature(key):
             code, text = record[key]
-            text = text.strip().casefold()
-            if type(code) is not int or not text or "serial connection" in text:
+            if type(code) is not int or not isinstance(text, str):
                 raise ValueError(f"Invalid {key} signature")
-            return code, text
+            normalized = text.strip().casefold()
+            if (not normalized and not (key == "ready" and (code, text) == BLANK_READY)
+                    or "serial connection" in normalized):
+                raise ValueError(f"Invalid {key} signature")
+            return code, normalized
 
         serial, firmware = record["serial"], record["firmware"]
         if not all(isinstance(value, str) and value.strip() for value in (serial, firmware)):

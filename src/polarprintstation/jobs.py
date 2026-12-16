@@ -17,20 +17,36 @@ class Dispatch:
         self.waiting = {}
 
     def candidates(self, job):
-        result = []
-        for key, view in self.snapshots.items():
-            if (job.target and job.target != key) or self.store.occupied(key):
-                continue
+        return [key for key, reasons in self.start_options(job).items() if not reasons]
+
+    def start_options(self, job):
+        return {key: self.start_blockers(job, key) for key in self.snapshots
+                if not job.target or job.target == key}
+
+    def start_blockers(self, job, key):
+        view = self.snapshots.get(key)
+        if not view:
+            return ["Assigned printer is unavailable"]
+        reasons = view.start_blockers(job.filename, job.profile, uploading=bool(job.local_path))
+        if job.state != "Queued":
+            reasons.append(f"Job is {job.state.lower()}")
+        if job.target and job.target != key:
+            reasons.append("Job is assigned to another printer")
+        occupied = self.store.occupied(key)
+        if occupied:
+            reasons.append(f"Printer is reserved by {occupied.filename!r} ({occupied.state})")
+        if job.local_path:
             profile = view.commissioning
-            if (view.state == "Ready" and not view.identity_conflict and not view.print_disabled
-                    and profile and job.profile in profile.profiles
-                    and (job.local_path or job.filename in view.files)):
-                result.append(key)
-        return result
+            if profile and not (profile.diameter and profile.height):
+                reasons.append("Measured build diameter and height are required for local STL jobs")
+            if Path(job.local_path).name != job.filename:
+                reasons.append("Saved STL name does not match the queued filename")
+        return reasons
 
     def begin(self, job, key):
-        if key not in self.candidates(job):
-            raise RuntimeError("No compatible, ready printer is available for this job")
+        reasons = self.start_blockers(job, key)
+        if reasons:
+            raise RuntimeError(". ".join(reasons))
         snapshot = self.snapshots[key]
         if job.local_path:
             path = Path(job.local_path)

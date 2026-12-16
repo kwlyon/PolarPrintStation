@@ -21,6 +21,8 @@ The user-supplied polar_research.zip has SHA-256 715D69B2DFED8333F6FE0AEA2D266E6
 
 The browser shows Pause for code 3, Resume for 4, Resume from Cold Pause for 9 and Resume Printing after filament change for 10. It hides job controls at 0/1/6 and blocks at 8. These associations describe browser behavior. Code 1 does not authorize print start. Confirm a ready signature and terminal transitions during commissioning. An event emission alone cannot establish execution.
 
+The operator verified two distinct idle signatures on firmware 17.10.11. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. Both report `file: null`, repeatedly emit `enablePrintFileUI`, and can print through the native interface. Blank progress requires its own commissioned signature and explicit print enable on the current connection. Code 0 alone conveys no ready state.
+
 The browser maps network status values 1 to Ethernet, 2 to Wi-Fi and 3 to hotspot. The app reports this response as diagnostic data. Temperature targets go over the wire as strings, and diagnostic G-code is a single string. File paths supplied by the device are diagnostic data. HTTP upload is followed by a fresh file-list check before native dispatch. Reported estimatedTime requires unit verification before the app displays it as estimated seconds on physical printers.
 
 The demo and loopback HTTP multipart tests exercise application behavior. The real Socket.IO dependency test, camera, uploads, temperature and print controls still require the checks in HARDWARE_TESTING.md. The read-only inspection command can capture the four known configuration files when run on the isolated network.

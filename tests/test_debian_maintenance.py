@@ -152,6 +152,12 @@ class MaintenanceTests(unittest.TestCase):
         ready = Telemetry.parse({"status": 0, "progress": "Ready"})
         self.assertEqual(inspect_state(ready, ("SERIAL", "17.10.11"), "SERIAL", rules), "idle")
         self.assertEqual(inspect_state(ready, ("OTHER", "17.10.11"), "SERIAL", rules), "unknown")
+        blank = Telemetry.parse({"status": 0, "progress": "", "file": None})
+        blank_rules = {("serial", "17.10.11"): Commissioning.from_record(
+            {"serial": "SERIAL", "firmware": "17.10.11", "ready": [0, ""]})}
+        self.assertEqual(inspect_state(blank, ("SERIAL", "17.10.11"), "SERIAL", blank_rules), "unknown")
+        self.assertEqual(inspect_state(blank, ("SERIAL", "17.10.11"), "SERIAL", blank_rules,
+                                       print_enabled=True), "idle")
         active = Telemetry.parse({"status": 4, "progress": "Paused"})
         self.assertEqual(inspect_state(active, None, "SERIAL", {}), "active")
 

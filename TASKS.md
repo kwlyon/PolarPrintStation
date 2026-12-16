@@ -11,3 +11,5 @@
 - [ ] M8. Run offscreen GUI and legacy Socket.IO tests after dependency install. Exercise demo and command-line CuraEngine on Debian. Then commission P3D02412 under supervision. Record results in docs/HARDWARE_TESTING.md.
 - [x] Implement Debian release staging, runtime and printer gates, WAL-aware backups, migrations, rollback, build identity and the updater launcher.
 - [ ] On eShopStudentHost, verify the legacy-venv conversion, menu and autostart, then rehearse rollback and reinstall with idle printers. Validate Git fetch after the upstream is configured.
+- [x] Support both observed firmware 17.10.11 idle signatures and expose queue dispatch blockers.
+- [ ] Verify Polar1 and Polar2 queue starts end to end on Debian using the observed readiness signatures after installing the update.

@@ -1,9 +1,11 @@
 """Optional offscreen smoke test. It contacts simulated printers only."""
+from dataclasses import replace
 from importlib.util import find_spec
 import os
 from pathlib import Path
 from ipaddress import IPv4Network
 from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -50,6 +52,18 @@ class GuiTest(unittest.TestCase):
                 self.assertEqual(window.table.rowCount(), 1)
                 self.assertEqual(window.store.jobs()[0].state, "Queued")
                 self.assertFalse(window.store.occupied("demo-1"))
+                window.table.setCurrentCell(0, 0)
+                start = window.queue_buttons["Confirm plate & start"]
+                self.assertTrue(start.isEnabled())
+                for key, view in window.views.items():
+                    window.views[key] = replace(view, print_disabled=True, files_at=monotonic() - 60)
+                window._queue_control_states()
+                self.assertFalse(start.isEnabled())
+                self.assertTrue(window.start_reasons.isVisible())
+                text = window.start_reasons.toPlainText()
+                self.assertIn("Demo 01", text)
+                self.assertIn("Native firmware has disabled print start", text)
+                self.assertIn("Printer file list is stale", text)
             finally:
                 window.close()
                 lock.unlock()

@@ -9,12 +9,13 @@ from threading import Event, Thread
 from time import monotonic
 
 from .commissioning import demo_commissioning
-from .protocol import (ACTIVE, PAUSED, QUERIES, Telemetry, filename, native_job, number,
+from .protocol import (ACTIVE, BLANK_READY, PAUSED, QUERIES, Telemetry, filename, native_job, number,
                        parse_files, parse_identity, stl_name)
 from .simulator import SCENARIOS, Simulator
 from .transport import NativeTransport
 
 Freshness = 12.0
+FileListFreshness = 35.0
 ConnectionRetry = 3.0
 
 
@@ -46,7 +47,7 @@ class Snapshot:
     history: tuple = ()
     commissioning: object = None
     identity_conflict: bool = False
-    print_disabled: bool = False
+    print_disabled: bool | None = None
     simulated: bool = False
     scenario: str = "Normal"
 
@@ -64,22 +65,75 @@ class Snapshot:
             return "Waiting for status" if self.telemetry is None else "Stale telemetry"
         profile = self.commissioning
         return self.telemetry.state(profile.ready if profile else None,
-                                    profile.complete if profile else None)
+                                    profile.complete if profile else None,
+                                    print_enabled=self.print_disabled is False)
+
+    def start_blockers(self, name, config, *, uploading=False):
+        reasons = []
+        if not self.printer.enabled:
+            reasons.append("Printer is disabled in the registry")
+        if not self.online:
+            reasons.append("Printer is disconnected")
+        elif self.telemetry is None:
+            reasons.append("Waiting for status telemetry")
+        elif not self.fresh():
+            reasons.append("Status telemetry is stale")
+
+        if self.identity_conflict:
+            reasons.append("Printer identity conflicts with the registry")
+        elif not self.serial:
+            reasons.append("Waiting for printer identity")
+        profile = self.commissioning
+        if profile is None:
+            reasons.append("Commissioning is required for this printer's serial and firmware")
+        elif config not in profile.profiles:
+            reasons.append(f"Onboard profile {config!r} is not approved for this printer")
+
+        ready = profile.ready if profile else None
+        if self.telemetry:
+            if not self.telemetry.idle_file_clear(ready):
+                if self.telemetry.file:
+                    reasons.append(f"Printer reports active file {self.telemetry.file!r}")
+                else:
+                    reasons.append("Waiting for the printer to report an empty active file")
+            if ready and self.telemetry.ready_signature != ready:
+                actual_code, actual_progress = self.telemetry.ready_signature
+                reasons.append(f"Reported status {actual_code}, progress {actual_progress!r} "
+                               f"differs from commissioned ready status {ready[0]}, progress {ready[1]!r}")
+            state = self.telemetry.state()
+            if state in ACTIVE or state in {"Fault", "Controller not ready"}:
+                reasons.append(f"Controller reports {state}")
+
+        if self.print_disabled:
+            reasons.append("Native firmware has disabled print start")
+        elif ready == BLANK_READY and self.print_disabled is None:
+            reasons.append("Waiting for native firmware to enable print start")
+
+        if self.files_at < 0:
+            reasons.append("Waiting for the printer file list")
+        elif monotonic() - self.files_at > FileListFreshness:
+            reasons.append("Printer file list is stale")
+        if uploading and name in self.files:
+            reasons.append(f"File {name!r} is already stored on the printer")
+        elif not uploading and self.files_at >= 0 and name not in self.files:
+            reasons.append(f"File {name!r} is missing from the printer file list")
+        if not reasons and self.state != "Ready":
+            reasons.append("The controller has not reached its commissioned ready state")
+        return reasons
 
 
 def validate_action(snapshot, action, payload=None, maintenance=False):
     """Return the source-derived event/payload pair or reject the request."""
+    if action == "start":
+        name, config = payload
+        reasons = snapshot.start_blockers(name, config)
+        if reasons:
+            raise RuntimeError(". ".join(reasons))
+        return "printFile", native_job("http://" + snapshot.printer.address, name, config)
     if not snapshot.fresh() or snapshot.identity_conflict or not snapshot.serial:
         raise RuntimeError("Use a connected printer with fresh status and a matching identity")
     state = snapshot.state
     profile = snapshot.commissioning
-    if action == "start":
-        name, config = payload
-        if not profile or config not in profile.profiles or state != "Ready" or snapshot.print_disabled:
-            raise RuntimeError("The printer must be ready with an approved onboard profile")
-        if name not in snapshot.files or monotonic() - snapshot.files_at > 35:
-            raise RuntimeError("Refresh the file list and verify the STL before starting")
-        return "printFile", native_job("http://" + snapshot.printer.address, name, config)
     if action in {"stop", "pause", "resume", "cold_pause"}:
         states = {"stop": ACTIVE, "pause": {"Printing"}, "resume": PAUSED, "cold_pause": {"Printing"}}
         events = {"stop": "killJob", "pause": "pauseJob", "resume": "resumeJob", "cold_pause": "coldPause"}
@@ -226,14 +280,14 @@ class PrinterWorker:
         current = self.snapshot
         if event == "connected":
             self._update(online=True, status_at=-1e9, telemetry=None, files=(), files_at=-1e9,
-                         serial="", firmware="", commissioning=None, print_disabled=False,
+                         serial="", firmware="", commissioning=None, print_disabled=None,
                          camera_on=None, latest_temperature=None)
             for query in QUERIES:
                 self.transport.send(query)
             self.refresh_at = monotonic() + 25
         elif event == "disconnected":
             self.reconnect_at = monotonic() + ConnectionRetry
-            self._update(online=False, status_at=-1e9)
+            self._update(online=False, status_at=-1e9, print_disabled=None)
             if data:
                 self._note(data)
         elif not current.online:
@@ -303,7 +357,7 @@ class PrinterWorker:
                 raise RuntimeError("Printer must be ready before uploading an STL")
             path, progress = payload
             name = stl_name(Path(path).name)
-            if monotonic() - self.snapshot.files_at > 35:
+            if monotonic() - self.snapshot.files_at > FileListFreshness:
                 self.transport.send("getStlFiles")
                 raise RuntimeError("Wait for a fresh file list before uploading")
             if name in self.snapshot.files:

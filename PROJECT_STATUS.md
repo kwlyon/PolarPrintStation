@@ -1,5 +1,11 @@
 # Project status
 
+## Polar3D idle readiness
+
+The operator verified native printing on two firmware 17.10.11 units. Polar1 (P3D02412) reports status 0 with blank progress. Polar2 (P3D05429) reports status 0 with `Idle`. Both report no active file and emit `enablePrintFileUI`. The app now accepts the explicitly commissioned blank signature only with that event on the current connection and displays queue dispatch blockers by printer.
+
+Windows verification. The full suite completed with 29 passing tests and five environment-dependent skips, including the Qt smoke test and legacy Socket.IO test. Python compilation passed. Next, install the committed update on Debian, review the existing `ready` fields using [HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md), and supervise a print from the station queue on each unit.
+
 ## Debian updater and rollback
 
 The operator reports that 0.1.0 is deployed on Debian 13/XFCE under `/data/Applications/PolarPrintStation` with the custom data root `/data/Printing/PolarPrintStation`. The 0.2.0 checkout adds staged updates, Git upstream support, read-only activity checks, snapshots for both profiles, transactional migrations, rollback/recovery, the XFCE update menu entry, and an About dialog with installed build identity. The Debian machine has not been updated from this development session.

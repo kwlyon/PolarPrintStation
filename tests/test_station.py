@@ -227,3 +227,119 @@ class QueueTests(unittest.TestCase):
         record = {"serial": "P3D02412", "firmware": "17.10.11", "ready": [1, "Serial Connection"]}
         with self.assertRaises(ValueError):
             Commissioning.from_record(record)
+
+    def test_hardware_idle_signatures_reach_queue_dispatch(self):
+        for name, serial, address, progress in (
+            ("Polar1", "P3D02412", "192.168.10.101", ""),
+            ("Polar2", "P3D05429", "192.168.10.102", "Idle"),
+        ):
+            with self.subTest(printer=name):
+                printer = Printer("p", name, address, serial)
+                self.store.save_printer(printer, NETWORK)
+                profile = Commissioning.from_record({
+                    "serial": serial, "firmware": "17.10.11", "ready": [0, progress], "profiles": ["200 Center"],
+                })
+                worker = PrinterWorker(printer, None, lambda _: None, {(serial.casefold(), "17.10.11"): profile})
+                # Distribute the firmware observations without opening a socket.
+                worker._update(online=True)
+                worker._event("getVersion", [{"serialNumber": serial, "currentVersion": "17.10.11"}])
+                worker._event("getStlFiles", [{"name": "test.stl"}])
+                worker._event("statusUpdate", {"status": 0, "progress": progress, "file": None})
+                job = self.store.add_job("test.stl", None, "p", "200 Center")
+                self.views["p"] = worker.snapshot
+                if not progress:
+                    self.assertFalse(self.dispatch.candidates(job))
+                    self.assertEqual(self.dispatch.start_blockers(job, "p"),
+                                     ["Waiting for native firmware to enable print start"])
+                else:
+                    self.assertEqual(self.dispatch.candidates(job), ["p"])
+                worker._event("enablePrintFileUI", None)
+                self.views["p"] = worker.snapshot
+                self.assertEqual(self.views["p"].state, "Ready")
+                self.assertEqual(self.dispatch.candidates(job), ["p"])
+                self.dispatch.begin(job, "p")
+                self.assertEqual(self.sent[-1][1:3], ("start", ("test.stl", "200 Center")))
+                self.store.transition(job.id, "Starting", "Canceled")
+
+    def test_blank_readiness_clears_on_reconnect_and_rejects_ambiguous_telemetry(self):
+        from unittest.mock import Mock
+        from polarprintstation.printers import validate_action
+
+        profile = Commissioning.from_record({
+            "serial": self.printer.serial, "firmware": FIRMWARE, "ready": [0, ""], "profiles": ["200 Center"],
+        })
+        with self.assertRaises(ValueError):
+            Commissioning.from_record({"serial": self.printer.serial, "firmware": FIRMWARE, "ready": [1, ""]})
+        worker = PrinterWorker(self.printer, None, lambda _: None, {(self.printer.serial.casefold(), FIRMWARE): profile})
+        worker.transport = Mock()
+        worker.snapshot = replace(self.views["p"], commissioning=profile, simulated=False)
+        blank = {"status": 0, "progress": "", "file": None}
+        worker._event("statusUpdate", blank)
+        with self.assertRaisesRegex(RuntimeError, "Waiting for native firmware"):
+            validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
+        worker._event("enablePrintFileUI", None)
+        self.assertEqual(validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))[0], "printFile")
+        stale = replace(worker.snapshot, status_at=monotonic() - 60)
+        with self.assertRaisesRegex(RuntimeError, "Status telemetry is stale"):
+            validate_action(stale, "start", ("test.stl", "200 Center"))
+        for serial, firmware in ((self.printer.serial, "other firmware"), ("wrong-serial", FIRMWARE)):
+            worker._event("getVersion", [{"serialNumber": serial, "currentVersion": firmware}])
+            with self.assertRaisesRegex(RuntimeError, "Commissioning is required"):
+                validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
+        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": FIRMWARE}])
+        for data in (
+            {"status": 0, "file": None},
+            dict(blank, progress=None), dict(blank, progress=" "), dict(blank, progress="Idle"),
+            dict(blank, file="other.stl"), {"status": 0, "progress": ""}, dict(blank, file=42),
+        ):
+            with self.subTest(data=data):
+                worker._event("statusUpdate", data)
+                with self.assertRaises(RuntimeError):
+                    validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
+        worker._event("statusUpdate", blank)
+        worker._event("disablePrintFileUI", None)
+        with self.assertRaisesRegex(RuntimeError, "Native firmware has disabled"):
+            validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
+        worker._event("enablePrintFileUI", None)
+        worker._event("disconnected", None)
+        worker._event("connected", None)
+        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": FIRMWARE}])
+        worker._event("getStlFiles", [{"name": "test.stl"}])
+        worker._event("statusUpdate", blank)
+        with self.assertRaisesRegex(RuntimeError, "Waiting for native firmware"):
+            validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
+        self.assertEqual(Telemetry.parse(blank).state(print_enabled=True), "Unknown")
+
+    def test_queue_explains_concurrent_blockers_for_assigned_printer(self):
+        held = self.store.add_job("test.stl", None, "p", "200 Center")
+        self.store.reserve(held.id, "p")
+        waiting = self.store.add_job("missing.stl", None, "p", "200 Radius")
+        profile = replace(self.profile, profiles=("200 Center",))
+        telemetry = Telemetry.parse({"status": 1, "progress": "Serial Connection", "file": "external.stl"})
+        old = monotonic() - 60
+        self.views["p"] = replace(self.views["p"], telemetry=telemetry, status_at=old, files_at=old,
+                                  commissioning=profile, print_disabled=True, identity_conflict=True)
+        self.views["other"] = self.views["p"]
+        options = self.dispatch.start_options(waiting)
+        self.assertEqual(list(options), ["p"])
+        self.assertEqual(options["p"], [
+            "Status telemetry is stale",
+            "Printer identity conflicts with the registry",
+            "Onboard profile '200 Radius' is not approved for this printer",
+            "Printer reports active file 'external.stl'",
+            "Reported status 1, progress 'serial connection' differs from commissioned ready status 0, progress 'demo ready'",
+            "Controller reports Controller not ready",
+            "Native firmware has disabled print start",
+            "Printer file list is stale",
+            "File 'missing.stl' is missing from the printer file list",
+            "Printer is reserved by 'test.stl' (Starting)",
+        ])
+        self.assertFalse(self.dispatch.candidates(waiting))
+
+    def test_local_dispatch_explains_build_volume_and_filename_collision(self):
+        job = self.store.add_job("test.stl", self.temp / "test.stl", "p", "200 Center")
+        self.views["p"] = replace(self.views["p"], commissioning=replace(self.profile, diameter=None))
+        self.assertEqual(self.dispatch.start_blockers(job, "p"), [
+            "File 'test.stl' is already stored on the printer",
+            "Measured build diameter and height are required for local STL jobs",
+        ])

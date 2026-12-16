@@ -18,7 +18,7 @@ BUSY_JOBS = ("Uploading", "Starting", "Printing", "Stop requested")
 ACTIVE_CODES = {3, 4, 9, 10}
 
 
-def inspect_state(status, identity, serial, commissioning):
+def inspect_state(status, identity, serial, commissioning, *, print_enabled=False):
     if status is None:
         return "unknown"
     text = status.progress.casefold()
@@ -28,7 +28,7 @@ def inspect_state(status, identity, serial, commissioning):
         return "active"
     if identity and (not serial or identity[0].casefold() == serial.casefold()):
         rules = commissioning.get((identity[0].casefold(), identity[1]))
-        if rules and status.state(rules.ready, rules.complete) in {"Ready", "Completed"}:
+        if rules and status.state(rules.ready, rules.complete, print_enabled=print_enabled) in {"Ready", "Completed"}:
             return "idle"
     return "unknown"
 
@@ -38,7 +38,7 @@ def probe(address, serial, commissioning):
     native = NativeTransport(address)
 
     def receive(event, data):
-        if event in {"statusUpdate", "getVersion", "disconnected"}:
+        if event in {"statusUpdate", "getVersion", "disconnected", "enablePrintFileUI", "disablePrintFileUI"}:
             try:
                 events.put_nowait((event, data))
             except Full:
@@ -49,7 +49,9 @@ def probe(address, serial, commissioning):
         native.send("getVersion")
         deadline = monotonic() + 5
         identity = status = None
+        state = "unknown"
         disconnected = False
+        print_enabled = False
         while monotonic() < deadline:
             try:
                 event, data = events.get(timeout=max(0.01, deadline - monotonic()))
@@ -60,13 +62,15 @@ def probe(address, serial, commissioning):
                 break
             if event == "getVersion":
                 identity = parse_identity(data)
-            else:
+            elif event == "statusUpdate":
                 status = Telemetry.parse(data)
-            state = inspect_state(status, identity, serial, commissioning)
+            else:
+                print_enabled = event == "enablePrintFileUI"
+            state = inspect_state(status, identity, serial, commissioning, print_enabled=print_enabled)
             if state == "active":
                 print("ACTIVE PRINT DETECTED", flush=True)
                 return state
-        return "unknown" if disconnected else inspect_state(status, identity, serial, commissioning)
+        return "unknown" if disconnected else state
     except Exception:
         return "unknown"
     finally:

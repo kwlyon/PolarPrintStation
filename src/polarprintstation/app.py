@@ -28,13 +28,16 @@ from .commission_dialog import CommissionDialog
 from .commissioning import (commissioning_identity, read_commissioning, verified_commissioning,
                             write_commissioning)
 from .jobs import Dispatch
+from .maintenance_check import BUSY_JOBS
 from .mesh import read_mesh, staged_name, write_stl
 from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
+from .protocol import ACTIVE
 from .simulator import SCENARIOS, Simulator
 from .storage import Store, TERMINAL, make_printers, printer_address
 from .station_lock import station_lock
 from .transport import NativeTransport, retrieve_onboard_profiles
+from .updates import UpdateContext, check_update
 from .widgets import Detail, PrinterCard, PrinterEditor, STYLE, button, label, render_jobs
 
 logger = logging.getLogger(__name__)
@@ -66,9 +69,10 @@ def decode_jpeg(data):
 
 
 class Window(QMainWindow):
-    def __init__(self, base, network, demo, application_lock, initial_registry=None):
+    def __init__(self, base, network, demo, application_lock, initial_registry=None, updates=None):
         super().__init__()
         self.demo, self.network, self.application_lock = demo, network, application_lock
+        self.updates = updates
         self.store = Store(base / "station.sqlite3")
         self.store.recover()
         if initial_registry and not demo:
@@ -146,6 +150,9 @@ class Window(QMainWindow):
         navigation.addStretch()
         self.mode = button("Enter maintenance", self._toggle_mode)
         navigation.addWidget(self.mode)
+        self.update_check = button("Check for Updates", self._check_for_updates)
+        self.update_check.hide()
+        navigation.addWidget(self.update_check)
         navigation.addWidget(button("About", self._about))
         if self.demo:
             navigation.addWidget(label("Simulation active", "banner"))
@@ -508,6 +515,7 @@ class Window(QMainWindow):
         self.maintenance = not self.maintenance
         self.mode.setText("Return to student mode" if self.maintenance else "Enter maintenance")
         self.manage.setVisible(self.maintenance)
+        self.update_check.setVisible(self.maintenance and self.updates is not None)
         self.notice("Maintenance mode active" if self.maintenance else "Student mode active")
         self._render_detail()
 
@@ -908,6 +916,68 @@ class Window(QMainWindow):
             except (RuntimeError, ValueError) as error:
                 self.notice(str(error))
 
+    def _check_for_updates(self):
+        if not self.maintenance or self.updates is None:
+            return
+        version, installed = build_info()
+        self.update_check.setEnabled(False)
+        self.activity += 1
+        self.notice("Checking GitHub for updates.")
+        future = self.pool.submit(check_update, self.updates.project, installed)
+        future.add_done_callback(lambda result: self._relay_future(
+            result, lambda completed: self._show_update_result(completed, version, installed)))
+
+    def _show_update_result(self, future, version, installed):
+        self.activity -= 1
+        self.update_check.setEnabled(True)
+        try:
+            candidate = future.result()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            self.notice("Could not check for updates.")
+            QMessageBox.warning(self, "Check for Updates", str(error))
+            return
+        installed_text = f"Installed {version} ({installed[:7]})"
+        if candidate is None:
+            self.notice("PolarPrintStation is up to date.")
+            QMessageBox.information(self, "Check for Updates", installed_text + "\nPolarPrintStation is up to date.")
+            return
+        self.notice(f"Update available for PolarPrintStation ({candidate.commit[:7]}).")
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Check for Updates")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"{installed_text}\nAvailable {candidate.version} ({candidate.commit[:7]})")
+        dialog.setInformativeText(self._update_blocker() or
+                                  "The station will close, validate the release, then reopen.")
+        install = dialog.addButton("Update && Restart", QMessageBox.AcceptRole)
+        install.setEnabled(self.maintenance and not self._update_blocker())
+        cancel = dialog.addButton(QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.exec_()
+        if dialog.clickedButton() is install:
+            self._begin_update(candidate)
+
+    def _update_blocker(self):
+        if self.activity:
+            return "Wait for the current background operation to finish."
+        if any(job.state in BUSY_JOBS for job in self.store.jobs()) or any(
+                view.fresh() and view.state in ACTIVE for view in self.views.values()):
+            return "Finish active prints before updating."
+        return ""
+
+    def _begin_update(self, candidate):
+        if not self.maintenance or self.updates is None:
+            return
+        blocked = self._update_blocker()
+        if blocked:
+            QMessageBox.warning(self, "Update PolarPrintStation", blocked)
+            return
+        try:
+            self.updates.handoff(candidate)
+        except OSError as error:
+            QMessageBox.warning(self, "Update PolarPrintStation", f"Could not start the updater. {error}")
+            return
+        self.close()
+
     def _about(self):
         version, commit = build_info()
         dialog = QMessageBox(self)
@@ -919,7 +989,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.activity:
-            self.notice("Wait for the current model or slicing operation to finish before closing.")
+            self.notice("Wait for the current background operation to finish before closing.")
             event.ignore()
             return
         self.closing = True
@@ -979,7 +1049,8 @@ def run_station(app, data, args, network):
     logger.setLevel(logging.INFO)
     try:
         try:
-            window = Window(base, network, args.demo, lock, args.import_printers)
+            window = Window(base, network, args.demo, lock, args.import_printers,
+                            updates=UpdateContext.installed(data, network, args.demo))
         except Exception as error:
             logger.exception("Unable to start PolarPrintStation")
             QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))

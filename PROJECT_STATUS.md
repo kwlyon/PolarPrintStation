@@ -1,5 +1,13 @@
 # Project status
 
+## 0.3.0 in-app updates
+
+Managed Debian installations now offer Check for Updates in maintenance mode. The app compares its installed commit with the configured upstream. The detached progress window waits for the station to exit, pins the approved revision, and runs the existing Debian update and rollback gates. It preserves the data directory, printer network, and demo option when reopening. A recovery marker blocks automatic restart after an unfinished cutover.
+
+Verification. The Windows suite ran with PyQt5 and legacy Socket.IO dependencies. Of 45 tests, 42 passed and three platform-dependent Git, symlink and flock tests were skipped. All four offscreen GUI tests passed in eight consecutive runs. Coverage includes release comparison, a changed upstream, active queue protection, exit-before-update, both outcomes of the printer-idle prompt, and reopening with the original arguments. The full first in-app update on the deployed Debian/XFCE station remains pending.
+
+Next. Install 0.3.0 once using the existing Debian updater, then verify Check for Updates in maintenance mode. On a subsequent release, use the GUI to exercise the actual handoff and restart.
+
 ## 0.2.1 queue navigation fix
 
 The Debian updater rejected build `727b92b` during offscreen testing. The same failure reproduced with real PyQt5 on Windows. A fast model import completed before Model Preparation's first periodic refresh, leaving the profile selector empty and stopping enqueue before SQLite. Opening that view now loads available profiles immediately. The regression test suspends periodic refresh during staging, verifies the database insert, and then waits for the queue row.

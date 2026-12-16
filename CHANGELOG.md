@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Added a maintenance **Check for Updates** button for managed Debian installs. Review the available release, approve **Update & Restart**, and follow progress in a separate window.
+- Reused the existing Debian updater's backup, printer, test and migration gates. Restart uses the previous release after a safe failure and preserves the station's launch settings.
+
 ## 0.2.1
 
 - Populate onboard profiles as soon as Model Preparation opens so immediate queue requests can use the known printer profiles.

@@ -1,8 +1,9 @@
 """Independent deterministic printers. The simulator never opens a socket."""
 
+from hashlib import blake2s
 from time import monotonic
 
-from .protocol import stl_name
+from .protocol import NATIVE_PROFILES, stl_name
 
 FIRMWARE = "demo-1"
 CAPTURED = {
@@ -17,14 +18,15 @@ SCENARIOS = ("Normal", "Controller not ready", "Malformed telemetry", "Stale tel
 
 
 class Simulator:
-    def __init__(self, serial, files=None, clock=monotonic):
+    def __init__(self, serial, files=None, clock=monotonic, idle_progress="Demo ready"):
         self.serial = serial
+        self.idle_progress = idle_progress
         self.clock = clock
         self.sink = None
         self.scenario = "Normal"
         self.files = files if files is not None else {"3DBenchy-Thing763622.stl"}
         self.status = dict(CAPTURED)
-        self.status.update(status=0, progress="Demo ready")
+        self.status.update(status=0, progress=idle_progress)
         self.last = self.clock()
         self.job_started = None
         self.last_telemetry = -1
@@ -35,9 +37,14 @@ class Simulator:
         if self.scenario == "Disconnect":
             raise ConnectionError("Simulated network loss")
         sink("connected", None)
+        sink("disablePrintFileUI" if self.status["status"] in {2, 3, 4, 9, 10}
+             else "enablePrintFileUI", None)
 
     def close(self):
         self.sink = None
+
+    def read_onboard_config(self, name):
+        return f"# Simulated configuration\n[profile]\nprofile = {NATIVE_PROFILES[name]}\n"
 
     def upload(self, path, progress, stop):
         name = stl_name(path.name)
@@ -97,7 +104,8 @@ class Simulator:
         elif event == "checkCamera":
             self.sink("camOn" if self.camera else "camOff", None)
         elif event == "getMAC":
-            self.sink(event, "Demo identity")
+            address = b"\x02" + blake2s(self.serial.encode(), digest_size=5).digest()
+            self.sink(event, address.hex(":"))
         elif event == "printFile":
             if payload["file_name"] not in self.files:
                 raise ValueError("Model missing from the simulated printer")
@@ -133,7 +141,7 @@ class Simulator:
 
     def clear_plate(self):
         if self.status["status"] in {0, 6} or self.job_started is not None:
-            self.status = dict(CAPTURED, status=0, progress="Demo ready")
+            self.status = dict(CAPTURED, status=0, progress=self.idle_progress)
             self.job_started = None
 
     def set_scenario(self, scenario):

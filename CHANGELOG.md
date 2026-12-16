@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added **Commission Printer** to maintenance, with serial, firmware, MAC, telemetry and profile discovery, supervised verification, individual control approvals, and live application of saved settings.
+- Added commissioning status in Manage Printers and a direct commissioning action from printing views that need it.
 - Accept the commissioned Polar1 blank idle signature when the native firmware explicitly enables print start. Preserve signature matching for Polar2's `Idle` response.
 - Show each printer's dispatch blockers below the queue controls when a selected job cannot start.
 

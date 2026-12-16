@@ -50,6 +50,8 @@ class Snapshot:
     print_disabled: bool | None = None
     simulated: bool = False
     scenario: str = "Normal"
+    mac: str = ""
+    session: object = None
 
     def fresh(self, now=None):
         return (self.online and self.telemetry is not None
@@ -144,7 +146,8 @@ def validate_action(snapshot, action, payload=None, maintenance=False):
         raise RuntimeError("This operation requires maintenance mode and a commissioned printer")
     if action in {"heat", "heater_off"}:
         target = number(payload) if action == "heat" else 0.0
-        if ("heat" not in profile.settings or profile.max_temperature is None or target is None
+        control = "set_temperature" if action == "heat" else "heater_off"
+        if (not profile.allows(control) or profile.max_temperature is None or target is None
                 or not 0 <= target <= profile.max_temperature
                 or (target > 0 and state != "Ready")):
             raise ValueError("Temperature is outside approved limits or the controller is busy")
@@ -156,13 +159,11 @@ def validate_action(snapshot, action, payload=None, maintenance=False):
     if state != "Ready":
         raise RuntimeError("Maintenance operation requires a ready, idle printer")
     events = {
-        "home": ("motion", "homeAndCenter"), "z_up": ("motion", "zAxisUp"),
-        "wizard": ("calibration", "calibrationWizzard"), "zcal": ("calibration", "zcal"),
-        "xcal": ("calibration", "xcal"), "ycal": ("calibration", "ycal"),
-        "offsets": ("calibration", "calAdjust"), "delete": ("delete", "deleteFile"),
-        "console": ("console", "gCode"),
+        "home": "homeAndCenter", "z_up": "zAxisUp", "wizard": "calibrationWizzard",
+        "zcal": "zcal", "xcal": "xcal", "ycal": "ycal", "offsets": "calAdjust",
+        "delete": "deleteFile", "console": "gCode",
     }
-    if action not in events or events[action][0] not in profile.settings:
+    if action not in events or not profile.allows(action):
         raise RuntimeError("This operation has not been enabled for this printer")
     if action == "delete":
         payload = filename(payload)
@@ -174,14 +175,16 @@ def validate_action(snapshot, action, payload=None, maintenance=False):
         payload = payload.strip().upper()
         if payload not in {"M105", "M114", "M115", "M119", "M503"}:
             raise ValueError("The console accepts diagnostic commands. Use the commissioned maintenance controls for movement or heat.")
-    return events[action][1], payload
+    return events[action], payload
 
 
 class PrinterWorker:
-    def __init__(self, printer, transport_factory, publish, profiles=None, conflict=None, demo=False):
+    def __init__(self, printer, transport_factory, publish, profiles=None, conflict=None, demo=False,
+                 demo_default=True):
         self.transport_factory = transport_factory
         self.publish = publish
-        self.profiles = profiles or {}
+        self.profiles = profiles if profiles is not None else {}
+        self.demo_default = demo_default
         self.conflict = conflict or (lambda printer_id, serial: False)
         self.stop = Event()
         self.commands = Queue(maxsize=32)
@@ -261,6 +264,7 @@ class PrinterWorker:
                             self._event(event, data)
                         except Exception as error:
                             self._note(f"{event}: {error}")
+                self._sync_commissioning()
                 try:
                     future, action, payload, maintenance = self.commands.get(timeout=0.08)
                 except Empty:
@@ -281,13 +285,13 @@ class PrinterWorker:
         if event == "connected":
             self._update(online=True, status_at=-1e9, telemetry=None, files=(), files_at=-1e9,
                          serial="", firmware="", commissioning=None, print_disabled=None,
-                         camera_on=None, latest_temperature=None)
+                         camera_on=None, latest_temperature=None, mac="", session=object())
             for query in QUERIES:
                 self.transport.send(query)
             self.refresh_at = monotonic() + 25
         elif event == "disconnected":
             self.reconnect_at = monotonic() + ConnectionRetry
-            self._update(online=False, status_at=-1e9, print_disabled=None)
+            self._update(online=False, status_at=-1e9, print_disabled=None, session=None)
             if data:
                 self._note(data)
         elif not current.online:
@@ -301,10 +305,12 @@ class PrinterWorker:
             serial, firmware = identity
             conflict = ((current.printer.serial and current.printer.serial.casefold() != serial.casefold())
                         or self.conflict(current.printer.id, serial))
-            profile = (demo_commissioning(serial, firmware) if current.simulated
-                       else self.profiles.get((serial.casefold(), firmware)))
+            profile = self._commissioning_for(serial, firmware) if not conflict else None
             self._update(serial=serial, firmware=firmware, identity_conflict=bool(conflict),
-                         commissioning=profile if not conflict else None)
+                         commissioning=profile)
+        elif event == "getMAC":
+            address = data.strip().replace("-", ":").lower() if isinstance(data, str) else ""
+            self._update(mac=address if re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address) else "")
         elif event == "getStlFiles":
             files = parse_files(data)
             if files is not None:
@@ -330,6 +336,19 @@ class PrinterWorker:
         else:
             self._note(f"{event}: {data}")
 
+    def _commissioning_for(self, serial, firmware):
+        entry = self.profiles.get((serial.casefold(), firmware))
+        if entry is None and self.snapshot.simulated and self.demo_default:
+            return demo_commissioning(serial, firmware)
+        return entry
+
+    def _sync_commissioning(self):
+        view = self.snapshot
+        if view.online and view.serial and view.firmware and not view.identity_conflict:
+            profile = self._commissioning_for(view.serial, view.firmware)
+            if profile != view.commissioning:
+                self._update(commissioning=profile)
+
     def _command(self, action, payload, maintenance):
         if self.stop.is_set():
             raise RuntimeError("Printer worker is stopping")
@@ -348,7 +367,9 @@ class PrinterWorker:
             return
         if action == "identify":
             self.transport.send("getVersion")
+            self.transport.send("getMAC")
             return
+        self._sync_commissioning()
         if action == "upload":
             if not self.snapshot.serial or self.snapshot.identity_conflict or self.conflict(
                     self.snapshot.printer.id, self.snapshot.serial):

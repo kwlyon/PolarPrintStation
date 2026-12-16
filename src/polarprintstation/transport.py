@@ -1,17 +1,19 @@
 """Polling Socket.IO client and bounded, single-origin HTTP transfers."""
 
 from collections.abc import Callable
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+import re
 from threading import Event
 from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .protocol import INCOMING, stl_name
+from .protocol import INCOMING, NATIVE_PROFILES, stl_name
 
 TimeoutSeconds = 4
 MaxUpload = 100 * 1024 * 1024
+MaxOnboardConfig = 128 * 1024
 Receiver = Callable[[str, object], None]
 
 
@@ -72,12 +74,51 @@ def upload_stl(address, path, progress, stop, port=80):
         connection.close()
 
 
+def retrieve_onboard_profiles(transport):
+    profiles, errors = {}, {}
+    for name in NATIVE_PROFILES:
+        try:
+            profiles[name] = transport.read_onboard_config(name)
+        except (OSError, ValueError, HTTPException) as error:
+            errors[name] = str(error)
+    return profiles, errors
+
+
 class NativeTransport:
     def __init__(self, address, port=80):
         self.address = address
         self.port = port
         self.client = None
         self.http = None
+
+    def read_onboard_config(self, name):
+        connection = HTTPConnection(self.address, port=self.port, timeout=TimeoutSeconds)
+        try:
+            connection.request("GET", "/files/config/" + NATIVE_PROFILES[name])
+            response = connection.getresponse()
+            if response.status != 200:
+                raise OSError(f"Printer returned HTTP {response.status}")
+            chunks = bytearray()
+            deadline = monotonic() + TimeoutSeconds
+            while len(chunks) <= MaxOnboardConfig:
+                if monotonic() >= deadline:
+                    raise TimeoutError("Profile download timed out")
+                chunk = response.read1(min(8192, MaxOnboardConfig + 1 - len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+        finally:
+            connection.close()
+        if not chunks or len(chunks) > MaxOnboardConfig:
+            raise ValueError("Profile is empty or exceeds the download limit")
+        try:
+            text = chunks.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise ValueError("Expected a text slicing profile") from error
+        if ("\x00" in text or text.lstrip().startswith("<")
+                or not re.search(r"(?m)^\s*[\w.-]+\s*=", text)):
+            raise ValueError("Response is not a slicing configuration")
+        return text
 
     def connect(self, sink):
         import requests

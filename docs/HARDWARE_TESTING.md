@@ -23,9 +23,17 @@ The capture uses only the source-derived read queries and known configuration UR
 5. Observe a disconnect during a supervised print and confirm its physical behavior before reconnecting. Confirm stale commands are inhibited, no job restarts itself and an occupied plate requires operator action. Test a print started in the original interface and verify the station never sends a competing start.
 6. Enable only the capabilities recorded below. Repeat as necessary for a different printer or firmware. Test the station against the captured state signatures before enabling student use.
 
-## Commissioning record
+## Commission a printer in the maintenance GUI
 
-Copy `profiles/commissioned.example.json` to `live/commissioned.json` under the station data root and populate its array with one object per commissioned unit. Restart the station after edits. The empty sample enables read-only status, file listing and active camera viewing. Populate values only from the technician's observations.
+1. Enter maintenance mode and open **Manage Printers**. Add the printer by its configured address if needed. Select it and choose **Commission Printer**.
+2. Compare the discovered serial, firmware, MAC if reported, and live status with the physical printer. The dialog reads telemetry and the four known onboard configuration URLs. Wait for the verified idle signature and use **Review file** to inspect each retrieved profile before approving it.
+3. On **Printable limits**, confirm or edit the suggested 190 mm diameter and 140 mm height after measuring the usable envelope. Set a verified heater ceiling before approving heater controls. If you have observed a distinct terminal status after a native print, record its code and progress in the optional completion fields.
+4. Use the native interface and supervise the checks described above. Approve each verified operation on **Approved controls**, then complete the **Verification checklist** and save. Commissioning responds immediately in the station and remains tied to the unit's serial and firmware.
+5. To review or edit an existing record, select the same printer in **Manage Printers** and reopen **Commission Printer**. Previously approved profiles and controls are preselected. You can review saved values while the printer is offline. To save, reconnect and verify the current identity, live idle status and checklist. A job reserved to the printer must be resolved first.
+
+The dialog stores records in the existing `live/commissioned.json` under the station data root. Demo mode keeps its own records. Updating one unit preserves the records for other serials and firmware versions. The registry and jobs remain in SQLite. Legacy grouped heat, motion and calibration approvals appear as individual controls in the editor, so existing approvals can be narrowed as needed.
+
+### Record fields
 
 | Field | Value to supply |
 | --- | --- |
@@ -35,11 +43,11 @@ Copy `profiles/commissioned.example.json` to `live/commissioned.json` under the 
 | profiles | Array of exact display names from the inspected onboard configs, such as `200 Center` after verification |
 | diameter_mm, height_mm | Measured permitted circular printing envelope. Both required for locally prepared STL dispatch |
 | max_temperature_c | Approved extruder limit. Required for the explicit temperature controls |
-| controls | Verified keys from `heat`, `motion`, `calibration`, `filament`, `console`, `delete`, `camera`, `pause`, `resume`, `cold_pause`, `stop`, `estimate_seconds` |
+| controls | Individual verified operations selected in the dialog. Existing records can also contain the legacy `heat`, `motion`, and `calibration` groups. |
 
-For the two observed 17.10.11 units, review the matching records in `/data/Printing/PolarPrintStation/live/commissioned.json`. Set only the `ready` field for Polar1 (P3D02412) to `[0, ""]` and for Polar2 (P3D05429) to `[0, "Idle"]` if their current values differ. Preserve their measured geometry, profiles, and other commissioned capabilities. Restart the station after editing. An empty signature requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
+The two observed 17.10.11 units detect different ready signatures in the dialog. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. An empty signature requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
 
-Select a queued job to see all currently unmet start conditions grouped by printer. The app still checks that a local STL fits the selected build volume before asking the operator to confirm a clear plate.
+Model Preparation, the printer detail view, and the queue offer **Commission Printer** when commissioning is needed. Select a queued job to see currently unmet start conditions grouped by printer. For local jobs, the station checks that the STL fits the selected build volume before asking the operator to confirm a clear plate.
 
 Save an observation for each test in the table below.
 

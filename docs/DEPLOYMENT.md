@@ -31,6 +31,8 @@ To import the four planned addresses as disabled registry entries:
 
 Use **Enter maintenance → Manage printers** to add or enable an individual printer, then verify identity and firmware. Existing addresses or serials are preserved when importing. The default subnet is `192.168.10.0/24`. Override it explicitly with `--printer-network` for a different isolated printer subnet. The university Wi-Fi path stays independent of Ethernet. The app does no discovery scans.
 
+In **Manage Printers**, select the unit and choose **Commission Printer**. The dialog discovers its live status and onboard profiles and saves the approved record to the existing data root. See [HARDWARE_TESTING.md](HARDWARE_TESTING.md) for verification and editing.
+
 ## Update the station
 
 1. Finish any prints, reconcile any unresolved queue entries, and quit the live station and demo. Keep all printers idle for the maintenance window, including prints started outside PolarPrintStation.

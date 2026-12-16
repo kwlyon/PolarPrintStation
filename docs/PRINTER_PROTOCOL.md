@@ -25,6 +25,6 @@ The operator verified two distinct idle signatures on firmware 17.10.11. Polar1 
 
 The browser maps network status values 1 to Ethernet, 2 to Wi-Fi and 3 to hotspot. The app reports this response as diagnostic data. Temperature targets go over the wire as strings, and diagnostic G-code is a single string. File paths supplied by the device are diagnostic data. HTTP upload is followed by a fresh file-list check before native dispatch. Reported estimatedTime requires unit verification before the app displays it as estimated seconds on physical printers.
 
-The demo and loopback HTTP multipart tests exercise application behavior. The real Socket.IO dependency test, camera, uploads, temperature and print controls still require the checks in HARDWARE_TESTING.md. The read-only inspection command can capture the four known configuration files when run on the isolated network.
+The demo and loopback HTTP tests exercise application behavior. The real Socket.IO dependency test, camera, uploads, temperature and print controls still require the checks in HARDWARE_TESTING.md. **Commission Printer** reads the four known configuration files from the registered printer for operator review. Profile retrieval uses bounded direct HTTP requests and rejects redirects and HTML responses. The read-only inspection command can also capture the files on the isolated network.
 
 The [python-socketio compatibility chart](https://python-socketio.readthedocs.io/en/stable/intro.html#version-compatibility) lists the legacy pairing.

@@ -2,11 +2,37 @@
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .protocol import BLANK_READY, NATIVE_PROFILES, number
 
 DEMO_PROFILES = tuple(NATIVE_PROFILES)
+PROFILE_ORDER = ("200 Center", "320 Center", "200 Radius", "320 Radius")
+DEFAULT_DIAMETER = 190
+DEFAULT_HEIGHT = 140
+CONTROL_LABELS = {
+    "pause": "Pause", "resume": "Resume", "cold_pause": "Cold pause", "stop": "Stop print",
+    "filament": "Change filament", "set_temperature": "Set extruder temperature",
+    "heater_off": "Turn off heater", "home": "Home and center", "z_up": "Raise Z",
+    "wizard": "Calibration wizard", "zcal": "Calibrate Z", "xcal": "Calibrate X",
+    "ycal": "Calibrate Y", "offsets": "Read offsets", "camera": "Toggle printer camera",
+    "console": "Send allowlisted diagnostic G-code", "delete": "Delete a stored STL",
+    "estimate_seconds": "Display verified time estimates in seconds",
+}
+LEGACY_GROUPS = {
+    "heat": {"set_temperature", "heater_off"},
+    "motion": {"home", "z_up"},
+    "calibration": {"wizard", "zcal", "xcal", "ycal", "offsets"},
+}
+VERIFICATION = {
+    "idle": "I verified this unit's identity and observed it idle with a clear plate.",
+    "dimensions": "I measured the printable diameter and height and confirmed the limits above.",
+    "native_print": "I reviewed the selected profiles and verified their native printing under supervision.",
+    "controls": "I supervised a check of each selected control and confirmed its behavior.",
+    "completion": "I observed this completion status after a supervised native print.",
+}
 
 
 @dataclass(frozen=True)
@@ -20,6 +46,10 @@ class Commissioning:
     height: float | None
     max_temperature: float | None
     settings: frozenset
+
+    def allows(self, control):
+        return control in self.settings or any(
+            group in self.settings and control in members for group, members in LEGACY_GROUPS.items())
 
     @classmethod
     def from_record(cls, record):
@@ -53,9 +83,14 @@ class Commissioning:
 
 
 def read_commissioning(path: Path):
-    if not path.is_file():
-        return {}
-    records = json.loads(path.read_text(encoding="utf-8"))
+    return _parse_records(_read_records(path))
+
+
+def _read_records(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def _parse_records(records):
     result = {}
     for record in records:
         entry = Commissioning.from_record(record)
@@ -64,6 +99,95 @@ def read_commissioning(path: Path):
             raise ValueError(f"Duplicate commissioning record for {entry.serial}")
         result[key] = entry
     return result
+
+
+def write_commissioning(path: Path, record):
+    """Merge one serial/firmware record, retaining other units and extra fields."""
+    entry = Commissioning.from_record(record)
+    records = _read_records(path)
+    key = (entry.serial.casefold(), entry.firmware)
+    for index, old in enumerate(records):
+        if (old["serial"].casefold(), old["firmware"]) == key:
+            records[index] = {**old, **record}
+            break
+    else:
+        records.append(record)
+    _parse_records(records)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(records, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return entry
+
+
+def commissioning_identity(view):
+    if (view and view.online and view.session is not None and view.serial and view.firmware
+            and not view.identity_conflict and view.printer.enabled
+            and (not view.printer.serial or view.serial.casefold() == view.printer.serial.casefold())):
+        return view.session, view.serial.casefold(), view.firmware
+    return None
+
+
+def observed_idle(view, saved=None):
+    if not commissioning_identity(view) or not view.fresh() or view.print_disabled is True:
+        return None
+    telemetry = view.telemetry
+    signature = telemetry.ready_signature
+    known = {BLANK_READY, (0, "idle"), (0, "ready")}
+    if view.simulated:
+        known.add((0, "demo ready"))
+    if saved:
+        known.add(saved.ready)
+    if (signature in known and "file" in telemetry.raw and telemetry.raw["file"] in (None, "")
+            and telemetry.state(signature, print_enabled=view.print_disabled is False) == "Ready"):
+        return telemetry.code, telemetry.progress
+    return None
+
+
+def verified_commissioning(view, identity, available, saved, draft, checked):
+    """Validate the wizard's attestations and evidence before anything is written."""
+    if identity is None or commissioning_identity(view) != identity:
+        raise ValueError("Printer identity or connection changed. Refresh and verify this printer again.")
+    ready = observed_idle(view, saved)
+    if ready is None or tuple(draft["ready"] or ()) != ready:
+        raise ValueError("Wait for the verified idle signature with fresh telemetry, then confirm it again.")
+    record = {**draft, "serial": view.serial, "firmware": view.firmware, "ready": list(ready)}
+    if view.mac:
+        record["mac"] = view.mac
+    entry = Commissioning.from_record(record)
+    if entry.diameter is None or entry.height is None:
+        raise ValueError("Confirm a measured printable diameter and height.")
+    previously_approved = set(saved.profiles) if saved else set()
+    missing = set(entry.profiles) - set(available) - previously_approved
+    if missing:
+        raise ValueError("Retrieve and review the onboard profiles before approving " + ", ".join(sorted(missing)))
+    if not entry.profiles and saved is None:
+        raise ValueError("Approve at least one retrieved onboard profile.")
+    required = {"idle", "dimensions", "native_print"}
+    if any(entry.allows(control) for control in CONTROL_LABELS):
+        required.add("controls")
+    if (entry.allows("set_temperature") or entry.allows("heater_off")) and entry.max_temperature is None:
+        raise ValueError("Set the verified temperature ceiling before approving heater controls.")
+    if entry.complete and entry.complete != (saved.complete if saved else None):
+        if entry.complete[0] < 0 or entry.complete[0] in {0, 1, 3, 4, 8, 9, 10}:
+            raise ValueError("Use an observed terminal signature for completion.")
+        required.add("completion")
+    if required - checked:
+        raise ValueError("Complete the supervised verification checklist before saving.")
+    record["verification"] = sorted(required)
+    return record
 
 
 def demo_commissioning(serial, firmware):

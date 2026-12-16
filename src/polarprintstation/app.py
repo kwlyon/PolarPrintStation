@@ -24,7 +24,9 @@ from PyQt5.QtWidgets import (
 
 from .cameras import Camera
 from .build_info import build_info
-from .commissioning import read_commissioning
+from .commission_dialog import CommissionDialog
+from .commissioning import (commissioning_identity, read_commissioning, verified_commissioning,
+                            write_commissioning)
 from .jobs import Dispatch
 from .mesh import read_mesh, staged_name, write_stl
 from .preparation import Preparation
@@ -32,10 +34,11 @@ from .printers import Printer, PrinterWorker, Snapshot, validate_action
 from .simulator import SCENARIOS, Simulator
 from .storage import Store, TERMINAL, make_printers, printer_address
 from .station_lock import station_lock
-from .transport import NativeTransport
+from .transport import NativeTransport, retrieve_onboard_profiles
 from .widgets import Detail, PrinterCard, PrinterEditor, STYLE, button, label, render_jobs
 
 logger = logging.getLogger(__name__)
+SEEDED_DEMOS = ("demo-1", "demo-2", "demo-3")
 
 
 class Bridge(QObject):
@@ -71,7 +74,8 @@ class Window(QMainWindow):
         if initial_registry and not demo:
             incoming = make_printers(json.loads(initial_registry.read_text(encoding="utf-8")), network)
             self.store.import_printers(incoming)
-        self.profile_records = read_commissioning(base / "commissioned.json") if not demo else {}
+        self.commissioning_path = base / "commissioned.json"
+        self.profile_records = read_commissioning(self.commissioning_path)
         self.jobs_dir = base / "models"
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="Preparation")
         self.bridge = Bridge(self)
@@ -172,7 +176,8 @@ class Window(QMainWindow):
         scroll.setWidget(container)
         layout.addWidget(scroll, 1)
         self.stack.addWidget(dashboard)
-        self.prep = Preparation(self.jobs_dir, self.background, self._add_staged, self.notice)
+        self.prep = Preparation(self.jobs_dir, self.background, self._add_staged, self.notice,
+                                self._commission_printer)
         self.stack.addWidget(self.prep)
         queue = QWidget()
         queue_layout = QVBoxLayout(queue)
@@ -203,6 +208,9 @@ class Window(QMainWindow):
             control = button(title, callback, style)
             self.queue_buttons[title] = control
             controls.addWidget(control)
+        self.queue_commission = button("Commission Printer", self._commission_queue_printer)
+        self.queue_commission.hide()
+        controls.addWidget(self.queue_commission)
         controls.addStretch()
         queue_layout.addLayout(controls)
         self.start_reasons = QPlainTextEdit()
@@ -343,12 +351,15 @@ class Window(QMainWindow):
             if record.enabled:
                 token = object()
                 if self.demo:
-                    simulation = self.simulated.setdefault(record.id, Simulator(record.serial or ("SIM" + record.id[:6])))
+                    progress = "Demo ready" if record.id in SEEDED_DEMOS else "Idle"
+                    simulation = self.simulated.setdefault(
+                        record.id, Simulator(record.serial or ("SIM" + record.id[:6]), idle_progress=progress))
                     factory = lambda sim=simulation: sim
                 else:
                     factory = lambda address=record.address: NativeTransport(address)
                 worker = PrinterWorker(record, factory, lambda view, t=token: self.bridge.state.emit(t, view),
-                                       self.profile_records, self._serial_conflict, self.demo)
+                                       self.profile_records, self._serial_conflict, self.demo,
+                                       demo_default=record.id in SEEDED_DEMOS)
                 worker.generation_token = token
                 self.workers[record.id] = worker
                 worker.start()
@@ -479,7 +490,8 @@ class Window(QMainWindow):
         present = view.online and bool(view.serial) and not view.identity_conflict
         stored_allowed = self.maintenance or self.demo
         available = {"refresh": view.online, "upload": present and stored_allowed and view.state == "Ready",
-                     "queue": present and stored_allowed, "maintenance": self.maintenance}
+                     "queue": present and stored_allowed, "maintenance": self.maintenance,
+                     "commission": not view.commissioning or not view.commissioning.profiles}
         for action in ("pause", "resume", "cold_pause", "stop"):
             available[action] = self._can(view, action)
         self.detail.render(view, *self._feed(view), available)
@@ -494,6 +506,70 @@ class Window(QMainWindow):
         self.notice("Maintenance mode active" if self.maintenance else "Student mode active")
         self._render_detail()
 
+    def _saved_commissioning(self, view):
+        if view is None:
+            return None
+        serial = (view.serial or view.printer.serial).casefold()
+        if view.firmware:
+            return self.profile_records.get((serial, view.firmware)) or view.commissioning
+        records = [entry for (unit, _), entry in self.profile_records.items() if unit == serial]
+        return records[0] if len(records) == 1 else None
+
+    def _commissioning_status(self, view):
+        if view.identity_conflict:
+            return "Identity conflict"
+        saved = self._saved_commissioning(view)
+        if not (view.online and view.serial and view.firmware):
+            return "Saved · identity pending" if saved else "Awaiting identity"
+        if not saved:
+            return "Not commissioned"
+        if not saved.profiles:
+            return "Needs onboard profiles"
+        if not saved.diameter or not saved.height:
+            return "Needs measured dimensions"
+        return f"Commissioned · {len(saved.profiles)} profiles"
+
+    def _commission_printer(self, key, parent=None):
+        if key not in self.views:
+            return
+        if not self.maintenance:
+            self._toggle_mode()
+        if not self.maintenance:
+            return
+
+        def probe(done):
+            view = self.views[key]
+            transport = self.simulated[key] if self.demo else NativeTransport(view.printer.address)
+            self.background(lambda: retrieve_onboard_profiles(transport), lambda result: done(*result),
+                            "Retrieving onboard profiles")
+
+        dialog = CommissionDialog(
+            parent or self, lambda: self.views.get(key), self._saved_commissioning, probe,
+            lambda identity, available, draft, checked: self._save_commissioning(
+                key, identity, available, draft, checked),
+            lambda: self.store.occupied(key),
+        )
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def _save_commissioning(self, key, identity, available, draft, checked):
+        if not self.maintenance:
+            raise RuntimeError("Enter maintenance mode before saving commissioning.")
+        if self.store.occupied(key):
+            raise RuntimeError("Resolve the printer's assigned job before saving commissioning.")
+        view = self.views.get(key)
+        if not view or not self.workers.get(key):
+            raise RuntimeError("Connect the registered printer before saving commissioning.")
+        worker_view = self.workers[key].snapshot
+        if commissioning_identity(worker_view) != identity or self._serial_conflict(key, view.serial):
+            raise RuntimeError("Printer identity or connection changed. Refresh and verify it again.")
+        record = verified_commissioning(worker_view, identity, available, self._saved_commissioning(view), draft, checked)
+        new = write_commissioning(self.commissioning_path, record)
+        self.profile_records[(new.serial.casefold(), new.firmware)] = new
+        self.views[key] = replace(view, commissioning=new)
+        self.notice(f"Commissioning saved for {view.printer.name}")
+        self._render()
+
     def _manage(self):
         if not self.maintenance:
             return
@@ -501,21 +577,27 @@ class Window(QMainWindow):
         dialog.setWindowTitle("Manage printers")
         layout = QVBoxLayout(dialog)
         controls = QGridLayout()
-        entries = QTableWidget(0, 5)
-        entries.setHorizontalHeaderLabels(("Name", "IPv4 address", "Serial", "Firmware", "Connection"))
+        entries = QTableWidget(0, 6)
+        entries.setHorizontalHeaderLabels(("Name", "IPv4 address", "Serial", "Firmware", "Connection", "Commissioning"))
         entries.setSelectionBehavior(QAbstractItemView.SelectRows)
         entries.setEditTriggers(QAbstractItemView.NoEditTriggers)
         entries.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         layout.addWidget(entries)
         from PyQt5.QtWidgets import QTableWidgetItem
         def reload():
+            selection = chosen()
             entries.setRowCount(len(self.views))
             for row, (key, view) in enumerate(self.views.items()):
                 for column, value in enumerate((view.printer.name, view.printer.address, view.serial or view.printer.serial,
-                                                view.firmware, view.state)):
-                    item = QTableWidgetItem(value)
+                                                view.firmware, view.state, self._commissioning_status(view))):
+                    item = entries.item(row, column)
+                    if item is None:
+                        item = QTableWidgetItem()
+                        entries.setItem(row, column, item)
+                    item.setText(value)
                     item.setData(Qt.UserRole, key)
-                    entries.setItem(row, column, item)
+                if key == selection and entries.currentRow() != row:
+                    entries.setCurrentCell(row, 0)
         def chosen():
             item = entries.currentItem()
             return item.data(Qt.UserRole) if item else None
@@ -559,13 +641,19 @@ class Window(QMainWindow):
             reload()
         for index, (title, callback) in enumerate((
                 ("Add printer", lambda: edit()), ("Edit printer", lambda: edit(chosen()) if chosen() else None),
+                ("Commission Printer", lambda: self._commission_printer(chosen(), dialog) if chosen() else None),
                 ("Remove printer", remove), ("Test connection", test_connection), ("Refresh status", reload),
                 ("Close", dialog.accept))):
             controls.addWidget(button(title, callback), index // 3, index % 3)
         layout.addLayout(controls)
-        dialog.resize(700, 345)
+        dialog.resize(920, 345)
         reload()
+        timer = QTimer(dialog)
+        timer.timeout.connect(reload)
+        timer.start(500)
+        dialog.finished.connect(lambda _: timer.stop())
         dialog.exec_()
+        dialog.deleteLater()
 
     def _detail_request(self, action):
         key = self.current
@@ -574,7 +662,9 @@ class Window(QMainWindow):
         view = self.views[key]
         item = self.detail.files.currentItem()
         name = item.text() if item else None
-        if action == "maintenance":
+        if action == "commission":
+            self._commission_printer(key)
+        elif action == "maintenance":
             self._service(key, name)
         elif action == "upload" and (self.maintenance or self.demo):
             chosen, _ = QFileDialog.getOpenFileName(self, "Upload an STL", "", "STL (*.stl *.STL)")
@@ -593,7 +683,7 @@ class Window(QMainWindow):
                 return
             approved = view.commissioning.profiles if view.commissioning else ()
             if not approved:
-                self.notice("This printer has no commissioned onboard profiles")
+                self._commission_printer(key)
                 return
             initial = approved.index(view.printer.profile) if view.printer.profile in approved else 0
             profile, ok = QInputDialog.getItem(self, "Queue stored STL", "Native profile", approved, initial, False)
@@ -707,8 +797,25 @@ class Window(QMainWindow):
         if details != self.start_reasons.toPlainText():
             self.start_reasons.setPlainText(details)
         self.start_reasons.setVisible(bool(details))
+        self.queue_commission.setVisible(bool(pending and not can_start and any(
+            not self.views[key].commissioning or job.profile not in self.views[key].commissioning.profiles
+            or job.local_path and not (self.views[key].commissioning.diameter and self.views[key].commissioning.height)
+            for key in options)))
         self.queue_buttons["Retry"].setEnabled(bool(job and job.state in {"Failed", "Canceled"}))
         self.queue_buttons["Reconcile"].setEnabled(bool(job and job.state == "Needs review"))
+
+    def _commission_queue_printer(self):
+        job = self._selected_job()
+        if not job:
+            return
+        if job.target:
+            self._commission_printer(job.target)
+        elif len(self.views) == 1:
+            self._commission_printer(next(iter(self.views)))
+        else:
+            if not self.maintenance:
+                self._toggle_mode()
+            self._manage()
 
     def _move(self, delta):
         job = self._selected_job()

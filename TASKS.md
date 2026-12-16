@@ -13,3 +13,5 @@
 - [ ] On eShopStudentHost, verify the legacy-venv conversion, menu and autostart, then rehearse rollback and reinstall with idle printers. Validate Git fetch after the upstream is configured.
 - [x] Support both observed firmware 17.10.11 idle signatures and expose queue dispatch blockers.
 - [ ] Verify Polar1 and Polar2 queue starts end to end on Debian using the observed readiness signatures after installing the update.
+- [x] Implement and simulate the maintenance commissioning workflow, including profile discovery, explicit approval, hot edits and reconnect.
+- [ ] Run the offscreen commissioning GUI test on Debian and supervise commissioning of the next physical printer from Manage Printers.

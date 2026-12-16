@@ -1,5 +1,13 @@
 # Project status
 
+## Maintenance commissioning workflow
+
+Manage Printers now exposes Commission Printer for creating and editing per-serial, per-firmware settings. The dialog reads identity, MAC when available, fresh telemetry and the four original profile URLs. Explicit supervised checks cover the measured geometry, native print/profile review and individual control approvals. An atomic record update preserves other units and takes effect in the current app and on reconnect. Model Preparation, printer detail and the queue expose the same route when commissioning is needed. No storage schema or deployment path changed.
+
+Windows verification. The suite completed with 32 passing tests and six environment-dependent skips. The simulator exercised add, onboard profile retrieval, approval, hot application, editing, and reconnect for both 17.10.11 idle shapes. Loopback HTTP validated profile download and rejected redirects and HTML. Python compilation passed. The offscreen Qt workflows were skipped because PyQt5 is unavailable on the Windows executor.
+
+Next, install the committed update on Debian, run the offscreen GUI suite there, and use [HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md) to commission the next connected unit under supervision.
+
 ## Polar3D idle readiness
 
 The operator verified native printing on two firmware 17.10.11 units. Polar1 (P3D02412) reports status 0 with blank progress. Polar2 (P3D05429) reports status 0 with `Idle`. Both report no active file and emit `enablePrintFileUI`. The app now accepts the explicitly commissioned blank signature only with that event on the current connection and displays queue dispatch blockers by printer.

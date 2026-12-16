@@ -100,13 +100,14 @@ def spin(value, low, high, step=1.0):
 
 
 class Preparation(QWidget):
-    def __init__(self, jobs_dir, background, queue, notify):
+    def __init__(self, jobs_dir, background, queue, notify, commission):
         super().__init__()
         self.setAcceptDrops(True)
         self.jobs_dir = jobs_dir
         self.background = background
         self.queue = queue
         self.notify = notify
+        self.commission = commission
         self.model = None
         self.stem = ""
         self.toolpath_info = None
@@ -164,6 +165,13 @@ class Preparation(QWidget):
         form.addRow(label("Onboard slicing", "heading"))
         form.addRow("Target printer", self.printer)
         form.addRow("Onboard profile", self.profile)
+        self.commission_note = label("Approve an onboard profile and verify the build volume for this printer.", "subtle")
+        self.commission_note.setWordWrap(True)
+        self.commission_button = button("Commission Printer", lambda: self.commission(self.printer.currentData()[0]))
+        self.commission_note.hide()
+        self.commission_button.hide()
+        form.addRow(self.commission_note)
+        form.addRow(self.commission_button)
         form.addRow("Scale (%)", self.scale)
         for axis, rotation, offset in zip("XYZ", self.rotation, self.offset):
             form.addRow(f"Rotate {axis} (°)", rotation)
@@ -227,6 +235,9 @@ class Preparation(QWidget):
             self.profile.setCurrentText(data[3])
         elif previous in approved:
             self.profile.setCurrentText(previous)
+        needs_commissioning = bool(data and data[0] and (not approved or not data[1] or not data[2]))
+        self.commission_note.setVisible(needs_commissioning)
+        self.commission_button.setVisible(needs_commissioning)
         self.preview.update()
 
     def dragEnterEvent(self, event):

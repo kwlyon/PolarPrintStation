@@ -217,13 +217,16 @@ class Detail(QWidget):
         for index, (action, title) in enumerate((
             ("refresh", "Refresh files"), ("upload", "Upload STL"), ("queue", "Queue STL"),
             ("pause", "Pause"), ("resume", "Resume"), ("cold_pause", "Cold pause"),
-            ("stop", "Stop print"), ("maintenance", "Service tools"),
+            ("stop", "Stop print"), ("maintenance", "Service tools"), ("commission", "Commission Printer"),
         )):
             widget = button(title, lambda checked=False, key=action: self.request.emit(key),
                             "stop" if action == "stop" else "primary" if action == "queue" else None)
             self.controls[action] = widget
             panel.addWidget(widget, index // 3, index % 3)
         right.addLayout(panel)
+        self.commission_notice = label("Approve an onboard profile in maintenance mode before queueing prints here.", "subtle")
+        self.commission_notice.setWordWrap(True)
+        right.addWidget(self.commission_notice)
         right.addWidget(label("Printer diagnostics", "heading"))
         self.raw = QPlainTextEdit()
         self.raw.setReadOnly(True)
@@ -248,8 +251,9 @@ class Detail(QWidget):
             if selected in view.files:
                 self.files.setCurrentRow(view.files.index(selected))
         for key, widget in self.controls.items():
-            widget.setVisible(key != "maintenance" or allowed.get("maintenance", False))
+            widget.setVisible(key not in {"maintenance", "commission"} or allowed.get(key, False))
             widget.setEnabled(allowed.get(key, False))
+        self.commission_notice.setVisible(allowed.get("commission", False))
         data = dict(view.telemetry.raw) if view.telemetry else {}
         age = monotonic() - view.status_at
         data["Connection"] = "Connected" if view.online else "Disconnected"

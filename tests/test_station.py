@@ -108,6 +108,45 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             printer_address("8.8.8.8", IPv4Network("0.0.0.0/0"))
 
+    def test_permanent_removal_enforces_maintenance_and_preserves_models(self):
+        model = self.temp / "local.stl"
+        model.write_bytes(b"local model")
+        local = self.store.add_job(model.name, model, "", "200 Center")
+        remote = self.store.add_job("test.stl", None, "p", "200 Center")
+        self.store.transition(remote.id, "Queued", "Completed")
+        with self.assertRaises(PermissionError):
+            self.store.delete_jobs([local.id, remote.id])
+        with self.assertRaisesRegex(ValueError, "No jobs were deleted"):
+            self.store.delete_jobs([remote.id, local.id], maintenance=True, finished_only=True)
+        self.assertIsNotNone(self.store.job(remote.id))
+        self.assertEqual(self.store.delete_jobs([remote.id, local.id, local.id], maintenance=True), 2)
+        self.assertEqual(self.store.jobs(), [])
+        self.assertEqual(model.read_bytes(), b"local model")
+        self.assertEqual(self.views["p"].files, ("test.stl",))
+        self.assertEqual(self.sent, [])
+
+    def test_bulk_removal_rolls_back_if_a_selected_job_became_occupied(self):
+        finished = self.store.add_job("finished.stl", None, "p", "200 Center")
+        current = self.store.add_job("current.stl", None, "p", "200 Center")
+        self.store.transition(finished.id, "Queued", "Canceled")
+        other = Store(self.temp / "test.sqlite3")
+        try:
+            other.reserve(current.id, "p")
+            before = "Starting"
+            for occupied in ("Uploading", "Printing", "Stop requested", "Needs review"):
+                with self.subTest(occupied=occupied):
+                    self.assertTrue(other.transition(current.id, before, occupied))
+                    with self.assertRaisesRegex(ValueError, "No jobs were deleted"):
+                        self.store.delete_jobs([finished.id, current.id], maintenance=True)
+                    self.assertEqual(other.job(finished.id).state, "Canceled")
+                    self.assertEqual(self.store.occupied("p").state, occupied)
+                    before = occupied
+            self.dispatch.reconcile(self.store.job(current.id), "Failed")
+            self.assertIsNone(other.occupied("p"))
+            self.assertEqual(self.store.delete_jobs([finished.id, current.id], maintenance=True, finished_only=True), 2)
+        finally:
+            other.close()
+
     def test_only_one_start_and_recovery_never_requests_start(self):
         first = self.store.add_job("test.stl", None, "p", "200 Center")
         second = self.store.add_job("test.stl", None, "p", "200 Center")
@@ -265,28 +304,30 @@ class QueueTests(unittest.TestCase):
         from unittest.mock import Mock
         from polarprintstation.printers import validate_action
 
+        firmware = "17.10.11"
         profile = Commissioning.from_record({
-            "serial": self.printer.serial, "firmware": FIRMWARE, "ready": [0, ""], "profiles": ["200 Center"],
+            "serial": self.printer.serial, "firmware": firmware, "ready": [0, ""], "profiles": ["200 Center"],
         })
         with self.assertRaises(ValueError):
-            Commissioning.from_record({"serial": self.printer.serial, "firmware": FIRMWARE, "ready": [1, ""]})
-        worker = PrinterWorker(self.printer, None, lambda _: None, {(self.printer.serial.casefold(), FIRMWARE): profile})
+            Commissioning.from_record({"serial": self.printer.serial, "firmware": firmware, "ready": [1, ""]})
+        worker = PrinterWorker(self.printer, None, lambda _: None, {(self.printer.serial.casefold(), firmware): profile})
         worker.transport = Mock()
-        worker.snapshot = replace(self.views["p"], commissioning=profile, simulated=False)
+        worker.snapshot = replace(self.views["p"], commissioning=profile, simulated=False, firmware=firmware)
         blank = {"status": 0, "progress": "", "file": None}
         worker._event("statusUpdate", blank)
         with self.assertRaisesRegex(RuntimeError, "Waiting for native firmware"):
             validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
         worker._event("enablePrintFileUI", None)
-        self.assertEqual(validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))[0], "printFile")
+        self.assertEqual(validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))[0][0], "printFile")
         stale = replace(worker.snapshot, status_at=monotonic() - 60)
         with self.assertRaisesRegex(RuntimeError, "Status telemetry is stale"):
             validate_action(stale, "start", ("test.stl", "200 Center"))
-        for serial, firmware in ((self.printer.serial, "other firmware"), ("wrong-serial", FIRMWARE)):
-            worker._event("getVersion", [{"serialNumber": serial, "currentVersion": firmware}])
+        for serial, reported in ((self.printer.serial, "other firmware"), ("wrong-serial", firmware)):
+            worker._event("getVersion", [{"serialNumber": serial, "currentVersion": reported}])
             with self.assertRaisesRegex(RuntimeError, "Commissioning is required"):
                 validate_action(worker.snapshot, "start", ("test.stl", "200 Center"))
-        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": FIRMWARE}])
+        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": firmware}])
+        worker._event("getStlFiles", [{"name": "test.stl"}])
         for data in (
             {"status": 0, "file": None},
             dict(blank, progress=None), dict(blank, progress=" "), dict(blank, progress="Idle"),
@@ -303,7 +344,7 @@ class QueueTests(unittest.TestCase):
         worker._event("enablePrintFileUI", None)
         worker._event("disconnected", None)
         worker._event("connected", None)
-        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": FIRMWARE}])
+        worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": firmware}])
         worker._event("getStlFiles", [{"name": "test.stl"}])
         worker._event("statusUpdate", blank)
         with self.assertRaisesRegex(RuntimeError, "Waiting for native firmware"):

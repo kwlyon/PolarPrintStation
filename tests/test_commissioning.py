@@ -100,7 +100,7 @@ class CommissioningWorkflowTests(unittest.TestCase):
             profiles[(serial.casefold(), FIRMWARE)] = entry
             wait_for(lambda: worker.snapshot.commissioning == entry)
             self.assertEqual(dispatch.candidates(job), [printer.id])
-            self.assertEqual(validate_action(worker.snapshot, "z_up", maintenance=True), ("zAxisUp", None))
+            self.assertEqual(validate_action(worker.snapshot, "z_up", maintenance=True), (("zAxisUp", None),))
             with self.assertRaisesRegex(RuntimeError, "not been enabled"):
                 validate_action(worker.snapshot, "home", maintenance=True)
 
@@ -112,7 +112,7 @@ class CommissioningWorkflowTests(unittest.TestCase):
             self.assertEqual(worker.snapshot.session, identity[0])
             with self.assertRaisesRegex(RuntimeError, "not been enabled"):
                 worker.submit("z_up", maintenance=True).result(1)
-            self.assertEqual(validate_action(worker.snapshot, "home", maintenance=True), ("homeAndCenter", None))
+            self.assertEqual(validate_action(worker.snapshot, "home", maintenance=True), (("homeAndCenter", None),))
             self.assertEqual(read_commissioning(path)[(serial.casefold(), FIRMWARE)], update)
 
             worker.submit("scenario", "Disconnect").result(1)

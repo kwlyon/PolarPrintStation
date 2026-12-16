@@ -5,6 +5,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 
+from polarprintstation.cameras import Camera
 from polarprintstation.printers import Printer, PrinterWorker, validate_action
 from polarprintstation.protocol import Telemetry, native_job, parse_files, parse_identity
 from polarprintstation.simulator import CAPTURED, Simulator
@@ -71,6 +72,44 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn(b"fixture STL", received["body"])
         self.assertEqual(progress[-1], 100)
 
+    def test_legacy_camera_stream_falls_back_to_http_snapshot(self):
+        paths = []
+        images = []
+        received = Event()
+        jpeg = b"\xff\xd8fixture JPEG\xff\xd9"
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(200 if self.path == "/?action=snapshot" else 503)
+                self.end_headers()
+                if self.path == "/?action=snapshot":
+                    self.wfile.write(jpeg)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Receiver) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            errors = []
+
+            def frame(data):
+                images.append(data)
+                received.set()
+
+            camera = Camera("127.0.0.1", frame, errors.append, snapshot_fallback=True, port=server.server_port)
+            camera.start()
+            try:
+                self.assertTrue(received.wait(5), errors)
+            finally:
+                camera.stop.set()
+                camera.thread.join(2)
+                server.shutdown()
+                thread.join(2)
+        self.assertEqual(paths, ["/?action=stream", "/?action=snapshot"])
+        self.assertEqual(images, [jpeg])
+
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
@@ -102,7 +141,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_gates_unready_heat_and_unapproved_commands(self):
         good = self.views["1"]
-        self.assertEqual(validate_action(good, "heat", 185, True), ("setTemperature", "185"))
+        self.assertEqual(validate_action(good, "heat", 185, True), (("setTemperature", "185"),))
         for bad in ("NaN", 250, -1):
             with self.assertRaises(ValueError):
                 validate_action(good, "heat", bad, True)

@@ -15,3 +15,5 @@
 - [ ] Verify Polar1 and Polar2 queue starts end to end on Debian using the observed readiness signatures after installing the update.
 - [x] Implement and simulate the maintenance commissioning workflow, including profile discovery, explicit approval, hot edits and reconnect.
 - [ ] Run the offscreen commissioning GUI test on Debian and supervise commissioning of the next physical printer from Manage Printers.
+- [x] Fix the preparation-profile timing regression and verify repeated offscreen queue workflows plus rejected-update retry.
+- [ ] Run the 0.2.1 update on eShopStudentHost and confirm About reports the corrected commit.

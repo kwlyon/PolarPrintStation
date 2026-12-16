@@ -1,5 +1,13 @@
 # Project status
 
+## 0.2.1 queue navigation fix
+
+The Debian updater rejected build `727b92b` during offscreen testing. The same failure reproduced with real PyQt5 on Windows. A fast model import completed before Model Preparation's first periodic refresh, leaving the profile selector empty and stopping enqueue before SQLite. Opening that view now loads available profiles immediately. The regression test suspends periodic refresh during staging, verifies the database insert, and then waits for the queue row.
+
+Verification. The full Windows suite ran with PyQt5 and the legacy Socket.IO dependencies. Of 39 tests, 36 passed and three platform-dependent Git/symlink/flock checks were skipped. Both GUI tests passed in 12 consecutive offscreen runs. The updater regression exercises rejection before runtime activation and a successful retry through the orchestration, keeping persistent data and backups. The Linux updater still runs the complete suite before switching environments.
+
+Next, rerun `sh scripts/update-debian.sh` with the Debian station closed and printers idle. The failed candidate stopped before cutover, so the installed environment remains the launch target.
+
 ## Maintenance commissioning workflow
 
 Manage Printers now exposes Commission Printer for creating and editing per-serial, per-firmware settings. The dialog reads identity, MAC when available, fresh telemetry and the four original profile URLs. Explicit supervised checks cover the measured geometry, native print/profile review and individual control approvals. An atomic record update preserves other units and takes effect in the current app and on reconnect. Model Preparation, printer detail and the queue expose the same route when commissioning is needed. No storage schema or deployment path changed.

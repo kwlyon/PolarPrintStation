@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+- Populate onboard profiles as soon as Model Preparation opens so immediate queue requests can use the known printer profiles.
 
 - Added **Commission Printer** to maintenance, with serial, firmware, MAC, telemetry and profile discovery, supervised verification, individual control approvals, and live application of saved settings.
 - Added commissioning status in Manage Printers and a direct commissioning action from printing views that need it.

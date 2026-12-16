@@ -1,5 +1,13 @@
 # Project status
 
+## 0.3.1 Polar4 telemetry
+
+Polar4's firmware 1.4.01 idle capture uses `stl: null`, status 0 and blank progress. The app normalizes the model aliases and the structured MAC response, and trims the stored firmware string before matching commissioning records. The commissioning dialog and dispatch require an explicit empty model. If the controller reports completion without the queued filename, the job stays reserved for operator reconciliation. The registry and database schema are unchanged.
+
+Verification on Windows. The suite ran 52 tests with 49 passing and three skips for Git's shell subprocess, directory symlinks and Linux flock. All four offscreen GUI tests passed in eight consecutive runs. The tests replay the captured idle and identity shapes and simulate the active, terminal and stop transitions.
+
+Next. Install through **Check for Updates** on eShopStudentHost. Use [HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md) to verify Polar4's onboard profile URLs and capture the native start, stop and terminal behavior before approving the corresponding operations.
+
 ## 0.3.0 in-app updates
 
 Managed Debian installations now offer Check for Updates in maintenance mode. The app compares its installed commit with the configured upstream. The detached progress window waits for the station to exit, pins the approved revision, and runs the existing Debian update and rollback gates. It preserves the data directory, printer network, and demo option when reopening. A recovery marker blocks automatic restart after an unfinished cutover.

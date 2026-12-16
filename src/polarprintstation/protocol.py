@@ -75,12 +75,37 @@ def parse_identity(data):
     return serial, firmware
 
 
+def parse_mac(data):
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        data = data[0].get("wlan0MAC")
+    address = data.strip().replace("-", ":").lower() if isinstance(data, str) else ""
+    return address if re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address) else ""
+
+
+def _model_name(value):
+    if value is None or value == "":
+        return ""
+    if (not isinstance(value, str) or not value.strip() or value.endswith("/")
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        return None
+    try:
+        return filename(value.rsplit("/", 1)[-1])
+    except ValueError:
+        return None
+
+
+def _active_model(data):
+    # None means unknown. An empty string means this frame explicitly cleared the model.
+    names = {_model_name(data[key]) for key in ("file", "stl") if key in data}
+    return names.pop() if len(names) == 1 else None
+
+
 @dataclass(frozen=True)
 class Telemetry:
     code: int | None
     progress: str
     detail: str
-    file: str
+    file: str | None
     current: float | None
     target: float | None
     elapsed: float | None
@@ -101,7 +126,7 @@ class Telemetry:
         size = number(data.get("fileSize"))
         fraction = min(read / size, 1.0) if read is not None and read >= 0 and size and size > 0 else None
         return cls(code, label(data.get("progress")), label(data.get("progressDetail")),
-                   PurePosixPath(label(data.get("file"))).name, number(data.get("temperature")),
+                   _active_model(data), number(data.get("temperature")),
                    number(data.get("targetTemperature")), number(data.get("printSeconds")),
                    number(data.get("estimatedTime")), number(data.get("filamentUsed")), fraction,
                    {key: value for key, value in data.items() if key != "securityCode"})
@@ -114,10 +139,9 @@ class Telemetry:
             progress = None
         return self.code, progress
 
-    def idle_file_clear(self, ready):
-        if ready == BLANK_READY:
-            return "file" in self.raw and self.raw["file"] in (None, "") and not self.file
-        return not self.file
+    @property
+    def active_file_clear(self):
+        return self.file == ""
 
     def state(self, ready=None, complete=None, *, print_enabled=False):
         text = self.progress.casefold()
@@ -125,17 +149,16 @@ class Telemetry:
             return "Controller not ready"
         if re.search(r"\b(error|failed|fault|faulted)\b", text):
             return "Fault"
-        signature = (self.code, text)
-        if complete and signature == complete:
+        associated = {3: "Printing", 4: "Paused", 9: "Cold paused", 10: "Filament change"}
+        if complete and self.code not in associated and self.ready_signature == complete:
             return "Completed"
         if "heating" in text and self.file:
             return "Heating"
         if "slicing" in text and self.file:
             return "Slicing"
-        associated = {3: "Printing", 4: "Paused", 9: "Cold paused", 10: "Filament change"}
         if self.code in associated:
             return associated[self.code]
-        if (ready and self.ready_signature == ready and self.idle_file_clear(ready)
+        if (ready and self.ready_signature == ready and self.active_file_clear
                 and (ready != BLANK_READY or print_enabled)):
             return "Ready"
         return "Unknown"

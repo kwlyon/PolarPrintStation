@@ -129,7 +129,7 @@ class Dispatch:
             return
         telemetry = view.telemetry
         same_file = telemetry and telemetry.file == job.filename
-        fresh = view.fresh() and not view.identity_conflict
+        fresh = view.fresh() and bool(view.serial) and not view.identity_conflict
         estimate_known = view.simulated or (view.commissioning and "estimate_seconds" in view.commissioning.settings)
         estimate = telemetry.estimate if telemetry and estimate_known else None
         if fresh and same_file and state in ACTIVE:
@@ -150,17 +150,19 @@ class Dispatch:
             self._finish(job.id, job.state, "Canceled", "Printer reported ready after the operator requested stop")
         elif (not fresh or state in {"Fault", "Controller not ready"}
                 or state in ACTIVE and telemetry and telemetry.file and not same_file
-                or job.state == "Printing" and state in {"Ready", "Completed"}
+                or state == "Completed" and not same_file
+                or job.state == "Printing" and state == "Ready"
                 or now >= deadline):
             self._finish(job.id, job.state, "Needs review", "Inspect the printer and reconcile the job before starting again")
 
     def reconcile(self, job, result):
         view = self.snapshots.get(job.assigned)
-        if not view or not view.fresh() or view.identity_conflict:
-            raise RuntimeError("Wait for current telemetry from the assigned printer")
+        if not view or not view.fresh() or not view.serial or view.identity_conflict:
+            raise RuntimeError("Wait for current telemetry and verified identity from the assigned printer")
         if result == "Printing":
             if view.state not in ACTIVE or view.telemetry.file != job.filename:
                 raise RuntimeError("The current active print must match the job's file")
-        elif result not in {"Completed", "Canceled", "Failed"} or view.state not in {"Ready", "Completed"}:
-            raise RuntimeError("Wait until the printer reports ready or completed")
+        elif (result not in {"Completed", "Canceled", "Failed"} or view.state not in {"Ready", "Completed"}
+              or view.telemetry.file is None):
+            raise RuntimeError("Wait until the printer reports ready or completed with an explicit active-file field")
         self._finish(job.id, "Needs review", result, f"Operator reconciled this job as {result.lower()}")

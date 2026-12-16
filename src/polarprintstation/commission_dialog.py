@@ -190,9 +190,10 @@ class CommissionDialog(QDialog):
                 f"MAC {view.mac or 'unavailable'}" + ("  ·  Simulation" if view.simulated else ""))
         telemetry = view.telemetry if view and view.fresh() else None
         if telemetry:
+            active_file = "unknown" if telemetry.file is None else telemetry.file or "none"
             self.telemetry_text.setText(
                 f"Status {telemetry.code} · Progress {telemetry.raw.get('progress')!r} · "
-                f"Active file {telemetry.file or 'none'} · Extruder {telemetry.current if telemetry.current is not None else 'unknown'}")
+                f"Active file {active_file} · Extruder {telemetry.current if telemetry.current is not None else 'unknown'}")
         else:
             self.telemetry_text.setText("Waiting for fresh status telemetry.")
 

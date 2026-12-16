@@ -1,7 +1,6 @@
 """Read-only field diagnostics for one explicitly specified printer."""
 
 import argparse
-from http.client import HTTPConnection
 from ipaddress import IPv4Network
 import json
 from pathlib import Path
@@ -10,29 +9,19 @@ from time import monotonic
 
 from .protocol import NATIVE_PROFILES, QUERIES, Telemetry
 from .storage import printer_address
-from .transport import NativeTransport
+from .transport import NativeTransport, retrieve_onboard_profiles
 
 
-def capture_configs(address, destination):
+def capture_configs(transport, destination):
     destination.mkdir(parents=True, exist_ok=True)
-    for name in NATIVE_PROFILES.values():
-        connection = HTTPConnection(address, timeout=4)
-        try:
-            connection.request("GET", "/files/config/" + name)
-            response = connection.getresponse()
-            if response.status != 200:
-                print(f"{name} HTTP {response.status}")
-                continue
-            content = response.read(131073)
-            if not content or len(content) > 131072:
-                print(f"{name} empty or exceeds capture limit")
-                continue
-            path = destination / name
-            with path.open("xb") as output:
-                output.write(content)
-            print(f"{name} saved")
-        finally:
-            connection.close()
+    profiles, errors = retrieve_onboard_profiles(transport)
+    for name, config in profiles.items():
+        path = destination / NATIVE_PROFILES[name]
+        with path.open("x", encoding="utf-8", newline="") as output:
+            output.write(config)
+        print(f"{path.name} saved")
+    for name, error in errors.items():
+        print(f"{NATIVE_PROFILES[name]}: {error}")
 
 
 def main(argv=None):
@@ -71,7 +60,7 @@ def main(argv=None):
     finally:
         transport.close()
     if args.configs:
-        capture_configs(address, args.configs)
+        capture_configs(transport, args.configs)
 
 
 if __name__ == "__main__":

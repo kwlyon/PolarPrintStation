@@ -26,7 +26,7 @@ def inspect_state(status, identity, serial, commissioning, *, print_enabled=Fals
             or any(word in text for word in ("printing", "heating", "slicing", "paused", "filament change"))
             and not any(word in text for word in ("complete", "finished", "canceled", "cancelled", "failed"))):
         return "active"
-    if identity and (not serial or identity[0].casefold() == serial.casefold()):
+    if status.file is not None and identity and (not serial or identity[0].casefold() == serial.casefold()):
         rules = commissioning.get((identity[0].casefold(), identity[1]))
         if rules and status.state(rules.ready, rules.complete, print_enabled=print_enabled) in {"Ready", "Completed"}:
             return "idle"

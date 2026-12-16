@@ -4,13 +4,12 @@ from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Queue
-import re
 from threading import Event, Thread
 from time import monotonic
 
 from .commissioning import demo_commissioning
 from .protocol import (ACTIVE, BLANK_READY, PAUSED, QUERIES, Telemetry, filename, native_job, number,
-                       parse_files, parse_identity, stl_name)
+                       parse_files, parse_identity, parse_mac, stl_name)
 from .simulator import SCENARIOS, Simulator
 from .transport import NativeTransport
 
@@ -93,7 +92,7 @@ class Snapshot:
 
         ready = profile.ready if profile else None
         if self.telemetry:
-            if not self.telemetry.idle_file_clear(ready):
+            if not self.telemetry.active_file_clear:
                 if self.telemetry.file:
                     reasons.append(f"Printer reports active file {self.telemetry.file!r}")
                 else:
@@ -309,8 +308,7 @@ class PrinterWorker:
             self._update(serial=serial, firmware=firmware, identity_conflict=bool(conflict),
                          commissioning=profile)
         elif event == "getMAC":
-            address = data.strip().replace("-", ":").lower() if isinstance(data, str) else ""
-            self._update(mac=address if re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address) else "")
+            self._update(mac=parse_mac(data))
         elif event == "getStlFiles":
             files = parse_files(data)
             if files is not None:

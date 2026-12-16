@@ -16,6 +16,7 @@ from polarprintstation.commissioning import (
     DEFAULT_DIAMETER, DEFAULT_HEIGHT, commissioning_identity, observed_idle, read_commissioning,
     verified_commissioning, write_commissioning,
 )
+from polarprintstation.inspect_printer import capture_configs
 from polarprintstation.jobs import Dispatch
 from polarprintstation.printers import Printer, PrinterWorker, validate_action
 from polarprintstation.simulator import FIRMWARE, Simulator
@@ -180,3 +181,16 @@ class ProfileDiscoveryTests(unittest.TestCase):
         self.assertIn("not a slicing configuration", errors["200 Radius"])
         self.assertNotIn("/unexpected", requested)
         self.assertEqual(len(requested), 4)
+
+    def test_read_only_capture_saves_validated_profiles_and_reports_unavailable_files(self):
+        with TemporaryDirectory() as directory:
+            destination = Path(directory) / "profiles"
+            transport = Simulator("CAPTURE")
+            profile = transport.read_onboard_config("320 Radius")
+            with (patch.object(transport, "read_onboard_config", side_effect=[
+                       profile, OSError("Printer returned HTTP 404"), ValueError("Invalid content"), OSError("Timeout"),
+                   ]), patch("builtins.print") as report):
+                capture_configs(transport, destination)
+            self.assertEqual(list(destination.iterdir()), [destination / "320radius.cfg"])
+            self.assertEqual((destination / "320radius.cfg").read_text(encoding="utf-8"), profile)
+            report.assert_any_call("200radius.cfg: Printer returned HTTP 404")

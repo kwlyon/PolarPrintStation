@@ -224,7 +224,7 @@ class MaintenanceTests(unittest.TestCase):
         record = Commissioning("SERIAL", "17.10.11", (0, "ready"), (6, "complete"),
                                (), None, None, None, frozenset())
         rules = {("serial", "17.10.11"): record}
-        ready = Telemetry.parse({"status": 0, "progress": "Ready"})
+        ready = Telemetry.parse({"status": 0, "progress": "Ready", "file": None})
         self.assertEqual(inspect_state(ready, ("SERIAL", "17.10.11"), "SERIAL", rules), "idle")
         self.assertEqual(inspect_state(ready, ("OTHER", "17.10.11"), "SERIAL", rules), "unknown")
         blank = Telemetry.parse({"status": 0, "progress": "", "file": None})

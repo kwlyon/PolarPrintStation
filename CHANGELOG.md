@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Recognize firmware 1.4.01's `stl` telemetry and structured MAC response, and match commissioning records even when the firmware string ends with a newline.
+- Require an explicit clear model field for idle and keep unresolved jobs reserved when terminal telemetry cannot identify the print.
+- Use the same bounded onboard-profile downloads for commissioning and read-only diagnostics. Profiles and optional controls still require supervised approval.
+
 ## 0.3.0
 
 - Added a maintenance **Check for Updates** button for managed Debian installs. Review the available release, approve **Update & Restart**, and follow progress in a separate window.

@@ -79,7 +79,7 @@ class Commissioning:
         if any(record.get(key) is not None and (value is None or value <= 0)
                for key, value in zip(("diameter_mm", "height_mm", "max_temperature_c"), limits)):
             raise ValueError("Invalid commissioning limits")
-        return cls(serial, firmware, ready, complete, profiles, *limits, frozenset(record.get("controls", [])))
+        return cls(serial, firmware.strip(), ready, complete, profiles, *limits, frozenset(record.get("controls", [])))
 
 
 def read_commissioning(path: Path):
@@ -107,7 +107,7 @@ def write_commissioning(path: Path, record):
     records = _read_records(path)
     key = (entry.serial.casefold(), entry.firmware)
     for index, old in enumerate(records):
-        if (old["serial"].casefold(), old["firmware"]) == key:
+        if (old["serial"].casefold(), old["firmware"].strip()) == key:
             records[index] = {**old, **record}
             break
     else:
@@ -150,8 +150,7 @@ def observed_idle(view, saved=None):
         known.add((0, "demo ready"))
     if saved:
         known.add(saved.ready)
-    if (signature in known and "file" in telemetry.raw and telemetry.raw["file"] in (None, "")
-            and telemetry.state(signature, print_enabled=view.print_disabled is False) == "Ready"):
+    if signature in known and telemetry.state(signature, print_enabled=view.print_disabled is False) == "Ready":
         return telemetry.code, telemetry.progress
     return None
 

@@ -19,3 +19,5 @@
 - [ ] Run the 0.2.1 update on eShopStudentHost and confirm About reports the corrected commit.
 - [x] Add and verify the managed Debian Check for Updates and restart workflow.
 - [ ] Install 0.3.0 on eShopStudentHost and verify a subsequent upgrade through the maintenance GUI.
+- [x] Normalize Polar4's 1.4.01 identity and active model responses and test commissioning, dispatch, completion, stop, reconciliation and the update gate.
+- [ ] Upgrade through **Check for Updates**, then supervise Polar4 profile discovery and capture its original print and stop command forms and terminal telemetry before approving those operations.

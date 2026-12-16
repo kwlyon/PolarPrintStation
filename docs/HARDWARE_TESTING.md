@@ -12,7 +12,7 @@ On the Debian workstation, install the station and run:
 .venv/bin/python -m polarprintstation.inspect_printer 192.168.10.101 --seconds 20 --configs local/p3d02412-configs
 ```
 
-The capture uses only the source-derived read queries and known configuration URLs. Use a fresh directory for each capture. Check that the UI shows the observed serial and version and that a printer with an unresponsive controller remains unavailable. Confirm uncabled and reconnected behavior. Check the camera at `http://192.168.10.101:8080/?action=stream` if enabled.
+The capture uses only the source-derived read queries and known configuration URLs. It saves validated configuration text and reports individual download failures. Use a fresh directory for each capture. Check that the UI shows the observed serial and version and that a printer with an unresponsive controller remains unavailable. Confirm uncabled and reconnected behavior. Check the camera at `http://192.168.10.101:8080/?action=stream` if enabled.
 
 ## Supervised checkout
 
@@ -37,7 +37,7 @@ The dialog stores records in the existing `live/commissioned.json` under the sta
 
 | Field | Value to supply |
 | --- | --- |
-| serial, firmware | Exactly as returned by getVersion |
+| serial, firmware | Identity from getVersion with surrounding firmware whitespace removed |
 | ready | Two-element array of observed integer status code and idle progress string. The empty string is allowed only with code 0 and requires a current-session `enablePrintFileUI` event |
 | complete | Optional two-element array of observed terminal status code and exact progress string |
 | profiles | Array of exact display names from the inspected onboard configs, such as `200 Center` after verification |
@@ -46,6 +46,16 @@ The dialog stores records in the existing `live/commissioned.json` under the sta
 | controls | Individual verified operations selected in the dialog. Existing records can also contain the legacy `heat`, `motion`, and `calibration` groups. |
 
 The two observed 17.10.11 units detect different ready signatures in the dialog. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. An empty signature requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
+
+### Verify Polar4 (1.4.01)
+
+After installing 0.3.1, open **Maintenance → Manage Printers → Polar4 → Commission Printer**. Expect firmware `1.4.01`, the reported wireless MAC, and ready signature `[0, ""]` from `stl: null` with native print enable. The shell diagnostic can record the same evidence and report which profile files the printer serves:
+
+```sh
+.venv/bin/python -m polarprintstation.inspect_printer 192.168.10.104 --seconds 20 --configs local/polar4-configs
+```
+
+Before dispatching from the station, check Polar4's original interface under supervision. Inspect its local print form and the Socket.IO messages for a known-good print. Compare the command and configuration paths with [PRINTER_PROTOCOL.md](PRINTER_PROTOCOL.md), review each retrieved profile, and record the running, stop and completion frames. Leave the completion signature unset if the printer returns directly to idle. Leave each optional control unchecked until it has been independently verified. If the native interface uses a different command or profile path, record it before authorizing the station to print on this unit.
 
 Model Preparation, the printer detail view, and the queue offer **Commission Printer** when commissioning is needed. Select a queued job to see currently unmet start conditions grouped by printer. For local jobs, the station checks that the STL fits the selected build volume before asking the operator to confirm a clear plate.
 
@@ -56,5 +66,6 @@ Save an observation for each test in the table below.
 | Prior operator test | P3D02412 / 17.10.11 | Read-only connect / getVersion / getStlFiles | HTTP 200, 26 files, 1 / Serial Connection | Printer-controller readiness unknown |
 | 2026-12-16, operator observation | Polar1 / P3D02412 / 17.10.11 | Native interface at 192.168.10.101 | Status 0, empty progress string, file null, repeated `enablePrintFileUI` | Native print succeeded |
 | 2026-12-16, operator observation | Polar2 / P3D05429 / 17.10.11 | Native interface at 192.168.10.102 | Status 0, progress `Idle`, file null, repeated `enablePrintFileUI` | Native print succeeded |
+| 2026-12-16, operator capture | Polar4 / P3D01032 / 1.4.01 | Socket.IO at 192.168.10.104 | Status 0, blank progress, `stl: null`, `enablePrintFileUI`, structured MAC | Idle observed. Native print, stop and completion capture pending |
 
 A software stop depends on a working network and firmware. Use the established physical stop procedure when required. Record whether the machine continues after link loss. Before considering external G-code, inspect a known working file and the complete conversion path on this firmware, including coordinate conventions, extrusion and machine limits. The current release only exports external G-code.

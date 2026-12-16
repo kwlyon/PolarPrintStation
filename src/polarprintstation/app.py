@@ -246,6 +246,8 @@ class Window(QMainWindow):
         self._show(0)
 
     def _show(self, index):
+        if index == 1:
+            self._refresh_preparation_printers()
         self.stack.setCurrentIndex(index)
         for i, widget in self.nav.items():
             widget.setChecked(i == (0 if index == 3 else index))
@@ -441,6 +443,15 @@ class Window(QMainWindow):
         image = self.images.get(view.printer.id)
         return (None, f"Camera unavailable · {image}") if isinstance(image, str) else (image, "Waiting for camera")
 
+    def _refresh_preparation_printers(self):
+        self.prep.set_printers([
+            (view.printer.name, (view.printer.id,
+                                 (view.commissioning.diameter or 0) if view.commissioning else 0,
+                                 (view.commissioning.height or 0) if view.commissioning else 0,
+                                 view.printer.profile,
+                                 view.commissioning.profiles if view.commissioning else ()))
+            for view in self.views.values() if view.printer.enabled])
+
     def _render(self):
         if self.closing:
             return
@@ -463,13 +474,7 @@ class Window(QMainWindow):
                 view = self.views[key]
                 card.render(view, *self._feed(view))
         if self.stack.currentIndex() == 1:
-            self.prep.set_printers([
-                (view.printer.name, (view.printer.id,
-                                     (view.commissioning.diameter or 0) if view.commissioning else 0,
-                                     (view.commissioning.height or 0) if view.commissioning else 0,
-                                     view.printer.profile,
-                                     view.commissioning.profiles if view.commissioning else ()))
-                for view in self.views.values() if view.printer.enabled])
+            self._refresh_preparation_printers()
         if self.job_dirty and self.stack.currentIndex() == 2:
             self.job_dirty = False
             render_jobs(self.table, self.store.jobs(), {key: view.printer.name for key, view in self.views.items()})

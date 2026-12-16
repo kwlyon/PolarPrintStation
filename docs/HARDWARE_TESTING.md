@@ -49,13 +49,17 @@ The two observed 17.10.11 units detect different ready signatures in the dialog.
 
 ### Verify Polar4 (1.4.01)
 
-After installing 0.3.1, open **Maintenance → Manage Printers → Polar4 → Commission Printer**. Expect firmware `1.4.01`, the reported wireless MAC, and ready signature `[0, ""]` from `stl: null` with native print enable. The shell diagnostic can record the same evidence and report which profile files the printer serves:
+After installing 0.4.0, open **Maintenance → Manage Printers → Polar4 → Commission Printer**. Expect serial P3D01032, firmware `1.4.01`, a reported MAC, and ready signature `[0, ""]` from `stl: null` with native print enable. The shell diagnostic can record the same evidence and report which profile files the printer serves:
 
 ```sh
 .venv/bin/python -m polarprintstation.inspect_printer 192.168.10.104 --seconds 20 --configs local/polar4-configs
 ```
 
-Before dispatching from the station, check Polar4's original interface under supervision. Inspect its local print form and the Socket.IO messages for a known-good print. Compare the command and configuration paths with [PRINTER_PROTOCOL.md](PRINTER_PROTOCOL.md), review each retrieved profile, and record the running, stop and completion frames. Leave the completion signature unset if the printer returns directly to idle. Leave each optional control unchecked until it has been independently verified. If the native interface uses a different command or profile path, record it before authorizing the station to print on this unit.
+1. Physically verify idle and a clear plate. If job status is stale, select **Refresh printer status**, confirm idle, and check that a new `statusUpdate` and `enablePrintFileUI` arrive. Repeat while physically idle to establish whether each connection reliably sends a fresh snapshot. During a supervised native print, observe the existing socket without intentionally reconnecting. Record whether status stays fresh and whether the model name agrees.
+2. Review the four onboard profiles. Measure the usable diameter and height and verify the proposed 190 × 140 mm limits. Approve a heater ceiling only after physical verification, starting from the editable 200 °C proposal. Verify temperature and the camera on the actual device. If inspecting `M105` in the original maintenance interface, record the complete read-only response and whether it reports a target.
+3. Supervise a small print in the original interface on a clear plate. Compare the upload path, start payload and selected profile against [PRINTER_PROTOCOL.md](PRINTER_PROTOCOL.md). Record running and terminal frames, pause and both special resume states if you intend to approve them, and the hardware stop outcome. Leave the optional completion signature unset if the controller returns directly to idle.
+4. Approve only the verified profiles and controls. Reconfirm current idle in the dialog just before saving. If status went stale while reviewing, refresh again while physically idle. The dialog retains the same printer's draft and asks for fresh idle confirmation. Interactive calibration and EEPROM changes use the original interface under supervision.
+5. Dispatch a small job from the station under supervision. Confirm the queue associates its model, stop and completion with the correct job. If the outcome becomes uncertain, inspect and reconcile it before any retry.
 
 Model Preparation, the printer detail view, and the queue offer **Commission Printer** when commissioning is needed. Select a queued job to see currently unmet start conditions grouped by printer. For local jobs, the station checks that the STL fits the selected build volume before asking the operator to confirm a clear plate.
 

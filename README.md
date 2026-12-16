@@ -28,6 +28,8 @@ python -m venv .venv
 
 The **Offline G-code export** tools use a local CuraEngine installation and compatible Cura definitions. Its parameters apply to the offline export. Onboard jobs use the firmware configuration selected above. The printer queue accepts STL only.
 
+In **Maintenance**, select eligible queue rows and choose **Delete Permanently**, or choose **Clear Finished Jobs** for the completed, canceled and failed entries. The confirmation shows how many history records will be removed. Local models and printer-stored STL files are kept. Reconcile **Needs review** jobs before deleting them.
+
 ## Live operation and development
 
 - [Deployment and backups](docs/DEPLOYMENT.md)

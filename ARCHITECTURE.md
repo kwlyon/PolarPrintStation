@@ -2,7 +2,7 @@
 
 | Module | Responsibility |
 | --- | --- |
-| protocol, commissioning | Parse reported identity/files/telemetry, serialize source-derived commands, and load capabilities tied to exact serial and firmware |
+| protocol, firmware, commissioning | Normalize identity and telemetry, choose source-derived protocol behavior by firmware, and load capabilities tied to exact serial and firmware |
 | transport, printers | One worker per printer; legacy Socket.IO polling, streamed multipart over local HTTP, bounded reconnect and last-moment command gating |
 | simulator, cameras | In-process printer state machines and separate reconnecting MJPEG workers |
 | mesh, slicing | Bounded STL and OBJ import, transforms, geometry validation, CuraEngine invocation and offline path preview |
@@ -17,7 +17,11 @@ Demo and live profiles use separate data directories and process locks. The GUI 
 
 A dispatch stores its reservation before upload or start. Upload verification is a fresh file list containing the previously absent, unique name. The store records Starting before sending any start event. Only matching file telemetry confirms activity. A start with uncertain delivery becomes Needs review. Startup recovery converts interrupted uploads to failures and uncertain device operations to Needs review. No recovery action resends a print. Each dispatch starts with affirmative operator confirmation of physical plate clearance. Simulator and hardware call the same dispatch logic.
 
+Maintenance queue deletion removes only the confirmed eligible IDs in one immediate SQLite transaction. A missing or newly occupied record rolls back the entire batch. This path has no printer command or filesystem deletion.
+
 Commissioning has separate flags for observed controls and approved onboard profiles. Controller Ready requires a measured status code and progress string, no active file, a matching identity and fresh telemetry. The commissioned blank status-0 signature also requires an explicit native print-enable event on the current connection. The queue uses dispatch checks to show the reasons a job cannot start. Physical G-code jobs cannot enter the printer path. The maintenance console permits diagnostic G-code and uses named commissioned events for motion. Additional raw motion needs verified coordinates, limits and semantics.
+
+Firmware-specific translations live in adapters. Job-status and temperature samples retain independent arrival timestamps. For legacy status refresh, the operator confirms physical idle and the worker opens a fresh session. New readiness depends on new controller events. Previously saved legacy approvals for changed wire commands require re-verification. Unsupported firmware has diagnostic access.
 
 The commissioning dialog fetches only the known onboard profile URLs on the registered printer. Discovery runs separately from its telemetry worker. Approval validates an idle observation from the same session and rejects an occupied printer. One record is merged atomically into the profile's JSON store. The saved serial/firmware authorization is published to the GUI and picked up by the printer worker before command validation. Legacy authorization groups map to the equivalent individual controls.
 

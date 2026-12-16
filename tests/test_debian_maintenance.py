@@ -5,8 +5,10 @@ import importlib.util
 from pathlib import Path
 import shutil
 import sqlite3
+from subprocess import CalledProcessError
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +47,55 @@ class MigrationTests(unittest.TestCase):
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_failed_candidate_keeps_active_release_and_can_be_retried(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            database = data / maintenance.DATABASES[0]
+            with closing(Store(database)) as store:
+                store.set_flag("preference", "keep")
+            releases = root / "releases"
+            releases.mkdir()
+            active = root / ".venv"
+            old_python = active / "bin/python"
+            old_python.parent.mkdir(parents=True)
+            old_python.write_text("installed runtime", encoding="utf-8")
+            journal = root / "cutover.json"
+            rollback = releases / "rollback.json"
+            candidate = releases / "successful" / "venv"
+            args = SimpleNamespace(action="update", rollback=False, local=False, wheelhouse=None,
+                                   printer_network="192.168.10.0/24")
+            failure = CalledProcessError(1, ["python", "-m", "unittest", "discover"])
+            with (
+                patch.object(maintenance, "choose_revision", return_value=("old", "corrected")),
+                patch.object(maintenance, "confirm"),
+                patch.object(maintenance, "build_release", side_effect=[failure, candidate]) as build,
+                patch.object(maintenance, "check_printers"),
+                patch.object(maintenance, "require_clean"),
+                patch.object(maintenance, "git", return_value="old"),
+                patch.object(maintenance, "command") as command,
+                patch.object(maintenance, "activate") as activate,
+                patch.object(maintenance, "launchers"),
+            ):
+                with self.assertRaises(CalledProcessError):
+                    maintenance.update(args, data, releases, active, rollback, journal, old_python)
+                self.assertEqual(old_python.read_text(encoding="utf-8"), "installed runtime")
+                self.assertFalse(journal.exists())
+                self.assertFalse(rollback.exists())
+                command.assert_not_called()
+                activate.assert_not_called()
+                failed_backup = build.call_args.args[3]
+                self.assertTrue((failed_backup / "data" / maintenance.DATABASES[0]).is_file())
+
+                maintenance.update(args, data, releases, active, rollback, journal, old_python)
+                activate.assert_called_once()
+                self.assertEqual(activate.call_args.args[1], {"kind": "managed", "path": str(candidate)})
+                self.assertNotEqual(build.call_args.args[3], failed_backup)
+                self.assertEqual(maintenance.read_json(rollback)["runtime"]["kind"], "legacy")
+                self.assertFalse(journal.exists())
+            with closing(Store(database)) as store:
+                self.assertEqual(store.get_flag("preference"), "keep")
+
     @unittest.skipUnless(shutil.which("git"), "Git is required for upstream verification")
     def test_fetches_commit_without_moving_installed_checkout(self):
         with TemporaryDirectory(dir=SCRIPT.parents[1]) as directory:

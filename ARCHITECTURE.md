@@ -10,6 +10,7 @@
 | app, widgets, preparation | PyQt5 views. Qt signals transfer worker output to the UI thread. Model work runs on a separate executor |
 | commission_dialog | Maintenance review of current-session telemetry, native profile content, and explicit operator approvals |
 | station_lock, maintenance_check, migrations | Debian maintenance locking, read-only activity checks and transactional schema upgrades |
+| updates, update_helper | Read-only upstream comparison and detached Qt handoff to the existing Debian updater |
 | scripts/debian_maintenance.py | Disk checks, versioned release staging, SQLite snapshots, cutover journal and rollback |
 
 Demo and live profiles use separate data directories and process locks. The GUI thread owns the SQLite connection. Native HTTP sessions use only explicitly configured addresses in a private subnet, with direct requests and no proxy or redirects. Device-supplied filenames are validated as names and firmware paths are ignored. The uploader requires an idle controller and a fresh file list before modifying stored files.
@@ -21,3 +22,5 @@ Commissioning has separate flags for observed controls and approved onboard prof
 The commissioning dialog fetches only the known onboard profile URLs on the registered printer. Discovery runs separately from its telemetry worker. Approval validates an idle observation from the same session and rejects an occupied printer. One record is merged atomically into the profile's JSON store. The saved serial/firmware authorization is published to the GUI and picked up by the printer worker before command validation. Legacy authorization groups map to the equivalent individual controls.
 
 On Debian the updater locks the data root and holds both legacy Qt profile locks during maintenance. Candidate releases install and test in their final release directory before the stable venv path is switched. SQLite migrations commit by schema transition and are rehearsed against a snapshot. A durable cutover record blocks GUI startup during an interrupted operation. The previous environment and compatible database snapshots remain available independently of the Git checkout.
+
+The in-app update check fetches the configured upstream without switching the checkout. Approval pins the displayed commit. A detached helper waits for the station process to exit before invoking the same Debian script. Structured prompts retain the operator's printer-idle confirmation. The helper reopens the stable launcher only after the script exits and the cutover journal is clear.

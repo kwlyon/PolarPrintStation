@@ -17,3 +17,5 @@
 - [ ] Run the offscreen commissioning GUI test on Debian and supervise commissioning of the next physical printer from Manage Printers.
 - [x] Fix the preparation-profile timing regression and verify repeated offscreen queue workflows plus rejected-update retry.
 - [ ] Run the 0.2.1 update on eShopStudentHost and confirm About reports the corrected commit.
+- [x] Add and verify the managed Debian Check for Updates and restart workflow.
+- [ ] Install 0.3.0 on eShopStudentHost and verify a subsequent upgrade through the maintenance GUI.

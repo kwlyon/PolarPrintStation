@@ -35,6 +35,16 @@ In **Manage Printers**, select the unit and choose **Commission Printer**. The d
 
 ## Update the station
 
+### From inside PolarPrintStation
+
+On a managed Debian installation, enter maintenance mode and choose **Check for Updates**. The app checks the configured Git upstream in the background and displays the installed and available versions and commits. When the printers are idle and background work is finished, choose **Update & Restart**.
+
+A separate updater window waits for PolarPrintStation to exit, then runs the same backups, printer checks, automated tests and database migration as the terminal updater. If the upstream commit changes before installation, check again to approve the new commit. When printer status cannot be verified, inspect the printers in person before confirming in the updater window. The app reopens with the same data directory, network and live or demo mode. If the update stops before cutover or rolls back successfully, the previous app reopens and the updater window shows the failure. The latest in-app update log is `update.log` in the station data root.
+
+### From XFCE or a terminal
+
+Use this route when installing the release that adds the in-app button, or when the station needs recovery.
+
 1. Finish any prints, reconcile any unresolved queue entries, and quit the live station and demo. Keep all printers idle for the maintenance window, including prints started outside PolarPrintStation.
 2. Open **Update PolarPrintStation** from the XFCE application menu, or run the equivalent command:
 

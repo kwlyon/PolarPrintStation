@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
+from .migrations import migrate
 from .printers import Printer
 from .protocol import NATIVE_PROFILES, stl_name
 
@@ -64,27 +65,12 @@ class Store:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path, timeout=2)
         self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA journal_mode=WAL")
-        self.connection.executescript("""
-            CREATE TABLE IF NOT EXISTS printers (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE,
-                serial TEXT NOT NULL COLLATE NOCASE, profile TEXT NOT NULL,
-                enabled INTEGER NOT NULL, camera INTEGER NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS printer_identity ON printers(serial) WHERE serial != '';
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, filename TEXT NOT NULL, local_path TEXT NOT NULL,
-                target TEXT NOT NULL, assigned TEXT NOT NULL DEFAULT '', profile TEXT NOT NULL,
-                state TEXT NOT NULL DEFAULT 'Queued', detail TEXT NOT NULL DEFAULT '',
-                position INTEGER NOT NULL, estimate REAL, filament REAL,
-                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS single_assigned_job ON jobs(assigned)
-                WHERE assigned != '' AND state IN
-                ('Uploading', 'Starting', 'Printing', 'Stop requested', 'Needs review');
-            CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-            PRAGMA user_version=1;
-        """)
+        try:
+            migrate(self.connection)
+            self.connection.execute("PRAGMA journal_mode=WAL")
+        except BaseException:
+            self.connection.close()
+            raise
 
     @contextmanager
     def write(self):

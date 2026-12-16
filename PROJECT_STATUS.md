@@ -1,5 +1,15 @@
 # Project status
 
+## Debian updater and rollback
+
+The operator reports that 0.1.0 is deployed on Debian 13/XFCE under `/data/Applications/PolarPrintStation` with the custom data root `/data/Printing/PolarPrintStation`. The 0.2.0 checkout adds staged updates, Git upstream support, read-only activity checks, snapshots for both profiles, transactional migrations, rollback/recovery, the XFCE update menu entry, and an About dialog with installed build identity. The Debian machine has not been updated from this development session.
+
+Verification on the Windows development host. Of 30 tests, 25 passed and five were skipped due to Linux locking, Windows symlink and Git shell restrictions, or unavailable Qt and Socket.IO dependencies. Python compilation and the offline 0.2.0 wheel build passed. The wheel contains the injected Git build identity.
+
+Next session. Follow [DEPLOYMENT.md](docs/DEPLOYMENT.md) to run `sh scripts/update-debian.sh --local` using the committed checkout on the Debian workstation. Verify the existing desktop and autostart launchers, the new updater menu entry, About, and a rollback/reinstall while the printers are idle. Repeat with the configured upstream after the operator establishes it. Keep the backup from the first upgrade.
+
+## 0.1.0 development handoff
+
 PolarPrintStation 0.1.0 is a local release candidate. The app, simulated multi-printer operation, native transport, camera, STL/OBJ preparation, persistent queue, CuraEngine export and Debian deployment material are implemented. Original third-party browser source is extracted under ignored `research/`. The workstation was not modified and there is no remote configured.
 
 ## Verification

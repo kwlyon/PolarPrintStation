@@ -4,11 +4,11 @@ A local Qt workstation for legacy Polar3D printers in the Physics Electronics Sh
 
 ## Launch the demo
 
-From a Debian checkout:
+From the shop's Debian checkout at `/data/Applications/PolarPrintStation`:
 
 ```sh
 sh scripts/install-debian.sh
-.venv/bin/polarprintstation --demo
+.venv/bin/polarprintstation --demo --data-dir /data/Printing/PolarPrintStation
 ```
 
 From Windows PowerShell with Python installed:

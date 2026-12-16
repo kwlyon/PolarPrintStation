@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .cameras import Camera
+from .build_info import build_info
 from .commissioning import read_commissioning
 from .jobs import Dispatch
 from .mesh import read_mesh, staged_name, write_stl
@@ -30,6 +31,7 @@ from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
 from .simulator import SCENARIOS, Simulator
 from .storage import Store, TERMINAL, make_printers, printer_address
+from .station_lock import station_lock
 from .transport import NativeTransport
 from .widgets import Detail, PrinterCard, PrinterEditor, STYLE, button, label, render_jobs
 
@@ -140,6 +142,7 @@ class Window(QMainWindow):
         navigation.addStretch()
         self.mode = button("Enter maintenance", self._toggle_mode)
         navigation.addWidget(self.mode)
+        navigation.addWidget(button("About", self._about))
         if self.demo:
             navigation.addWidget(label("Simulation active", "banner"))
         main.addWidget(rail)
@@ -775,6 +778,15 @@ class Window(QMainWindow):
             except (RuntimeError, ValueError) as error:
                 self.notice(str(error))
 
+    def _about(self):
+        version, commit = build_info()
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("About PolarPrintStation")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dialog.setText(f"PolarPrintStation {version}\nGit commit {commit}")
+        dialog.exec_()
+
     def closeEvent(self, event):
         if self.activity:
             self.notice("Wait for the current model or slicing operation to finish before closing.")
@@ -813,8 +825,18 @@ def main(argv=None):
     app.setStyleSheet(STYLE)
     config_home = Path(os.environ.get("LOCALAPPDATA", Path.home())) if os.name == "nt" else Path(
         os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    base = (args.data_dir or config_home / "polarprintstation").expanduser().resolve()
-    base = base / ("demo" if args.demo else "live")
+    data = (args.data_dir or config_home / "polarprintstation").expanduser().resolve()
+    data.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with station_lock(data):
+            return run_station(app, data, args, network)
+    except RuntimeError as error:
+        QMessageBox.critical(None, "Station in use", str(error))
+        return 2
+
+
+def run_station(app, data, args, network):
+    base = data / ("demo" if args.demo else "live")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = QLockFile(str(base / "station.lock"))
     lock.setStaleLockTime(0)

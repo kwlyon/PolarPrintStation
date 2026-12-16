@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "polarprintstation"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local workstation for legacy Polar3D printers"
 requires-python = ">=3.10"
 dynamic = ["dependencies"]
@@ -20,6 +20,9 @@ dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+polarprintstation = ["_build.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

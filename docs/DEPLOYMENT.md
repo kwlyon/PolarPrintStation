@@ -2,28 +2,84 @@
 
 ## Debian 13 and XFCE
 
-Place the checkout in a stable directory owned by the station account. With Python, venv and the Qt X11 libraries installed, run from the project root as the target user:
+Run maintenance as the station account (`eshop`). The account needs write access to the checkout, persistent data and backup directories. Debian needs Python with venv support, Git, the Qt X11 runtime libraries and the mounted `/data` disk.
+
+| Station item | Permanent path |
+| --- | --- |
+| Git checkout | `/data/Applications/PolarPrintStation` |
+| Active virtual environment | `/data/Applications/PolarPrintStation/.venv` |
+| Application data root | `/data/Printing/PolarPrintStation` |
+| Automatic backups | `/data/Printing/PolarPrintStation-backups` |
+| Student projects | `/data/StudentProjects` |
+
+For a first install, use a Git checkout containing the committed release:
 
 ```sh
+cd /data/Applications/PolarPrintStation
 sh scripts/install-debian.sh
-.venv/bin/polarprintstation --demo
+.venv/bin/polarprintstation --demo --data-dir /data/Printing/PolarPrintStation
 ```
 
-The script creates the virtual environment, installs the app and adds an XFCE menu entry for the live station. Start the demo from the terminal. If the admin needs to provision Python or Qt X11 libraries, do that separately with the workstation package manager. For offline installation, build a compatible wheelhouse beforehand with `python -m pip wheel -w wheelhouse .` on a matching Debian/Python environment and install with `python -m pip install --no-index --find-links wheelhouse polarprintstation` in the station venv. The installer uses Python packages and does not alter the private Ethernet configuration.
+The installer adds missing XFCE application menu entries for **PolarPrintStation** and **Update PolarPrintStation**. Existing application menu entries, desktop shortcuts and XFCE autostart entries are preserved. They continue to invoke the stable `.venv/bin/polarprintstation` path with `--data-dir /data/Printing/PolarPrintStation`. The first managed update parks the original virtual environment for rollback. Later installations switch the `.venv` symlink between versioned environments. Sudo is only relevant to separate system package provisioning.
 
 To import the four planned addresses as disabled registry entries:
 
 ```sh
-.venv/bin/polarprintstation --import-printers profiles/printers.example.json
+.venv/bin/polarprintstation --data-dir /data/Printing/PolarPrintStation \
+    --import-printers profiles/printers.example.json
 ```
 
 Use **Enter maintenance → Manage printers** to add or enable an individual printer, then verify identity and firmware. Existing addresses or serials are preserved when importing. The default subnet is `192.168.10.0/24`. Override it explicitly with `--printer-network` for a different isolated printer subnet. The university Wi-Fi path stays independent of Ethernet. The app does no discovery scans.
+
+## Update the station
+
+1. Finish any prints, reconcile any unresolved queue entries, and quit the live station and demo. Keep all printers idle for the maintenance window, including prints started outside PolarPrintStation.
+2. Open **Update PolarPrintStation** from the XFCE application menu, or run the equivalent command:
+
+   ```sh
+   cd /data/Applications/PolarPrintStation
+   sh scripts/update-debian.sh
+   ```
+
+3. Read the target Git commit and type `UPDATE` when prompted. If the updater cannot establish that all configured printers are idle, inspect them in person and type `PRINTERS IDLE` only after confirming. It may repeat the check after staging. Known queue or printer activity blocks the update. The updater queries configured addresses for identity and status. For an installation using a different printer subnet, pass its matching `--printer-network`. If the database still records a finished print as active, start the current app and reconcile that job before retrying.
+4. Wait for the backup, staged dependency installation, offscreen tests and migration check. Reopen the app with its usual shortcut and confirm **About** shows the expected version and Git commit.
+
+An update fetches the branch's configured Git upstream and accepts a fast-forward only. It stops on tracked local edits or a diverged branch. Once the repository is hosted, configure the remote and upstream manually:
+
+```sh
+git remote add origin <repository-url>
+git fetch origin
+git branch --set-upstream-to=origin/main main
+```
+
+Until then, transfer the committed changes to the Debian Git checkout and run `sh scripts/update-debian.sh --local`. This also installs the **Update PolarPrintStation** entry on an existing deployment. With no upstream, the updater uses the committed local checkout. Running again at the installed commit checks the station and fills in any missing menu entries. When a local fast-forward or transfer is needed, update the checkout before running `--local`.
+
+For an offline station, prepare a wheelhouse on a matching Debian and Python system. From the release checkout, run `python -m pip wheel -w wheelhouse . 'setuptools>=68'` and transfer the wheelhouse. Use `--local --wheelhouse /path/to/wheelhouse` with the installer or updater. The normal update installs from committed source into a new venv and uses the release's dependency declarations.
+
+## Rollback and interrupted updates
+
+Close the app and finish or reconcile active prints before rolling back:
+
+```sh
+cd /data/Applications/PolarPrintStation
+sh scripts/update-debian.sh --rollback
+```
+
+The rollback backs up current data first and reactivates the previous installed environment. It keeps the live databases if the previous release supports their schema. If the schema is newer, it restores only the incompatible databases from the pre-update snapshot. This can return queue history, printer registry and SQLite preferences to that earlier checkpoint. The pre-rollback backup retains newer records for review, and model and commissioning files remain in the data directory. Rollback leaves the Git checkout at its current commit. Use **About** to check the actual installed build.
+
+If an update fails during cutover, the script attempts to restore the previous environment and databases automatically. If power was lost or the recovery did not finish, keep the app closed and run:
+
+```sh
+sh scripts/update-debian.sh --recover
+```
+
+Approve recovery after checking printer activity. The recovery record and retained artifacts are required until this succeeds. Keep `.station-releases/` and the relevant backups available. Failed builds before cutover leave the installed environment in service; retry after correcting the reported error. A future database schema change must add a numbered transaction in `migrations.py`, increase the supported schema version, and include migration tests. The updater rehearses those changes on copies before applying them to live and demo databases.
 
 ## Local data and backup
 
 Live data defaults to `${XDG_DATA_HOME:-$HOME/.local/share}/polarprintstation/live` on Linux or `%LOCALAPPDATA%\polarprintstation\live` on Windows. `--data-dir /path/to/root` selects a different parent for the isolated `live` and `demo` directories. Start the app with the same argument after moving the data. The queued models store absolute paths, so restore to the original location when retaining old queue entries, or requeue model backups after a location change.
 
-Exit the application, then copy the entire live data directory, including `station.sqlite3`, any accompanying WAL files, `commissioned.json` and `models/`. Restore that directory while the application is closed. Keep backup permissions at least as restrictive as the original. Schema setup occurs on first launch. For a version upgrade, back up the data, reinstall from the new checkout using the same venv, and test in demo mode.
+The updater takes a full snapshot of the custom data root, including both profiles, commissioning settings, models and preferences. SQLite snapshots include consistent committed WAL data. Backups stay on the station disk and accumulate until an operator archives them. For disk failure protection, keep a separate copy off that disk. `/data/StudentProjects` is a separate directory and is outside the application's backup scope. Model paths stored in job records refer to their original locations, so a full manual restore should use the same data root while the app is closed.
 
 The station keeps a small rotating `station.log` beside the database. Use the printer detail view for live raw telemetry and recent native command responses.
 

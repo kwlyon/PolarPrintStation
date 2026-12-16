@@ -9,3 +9,5 @@
 - [x] M6. Implement student workflow, separate maintenance controls and safety gating. Review both modes on XFCE.
 - [x] M7. Provide Debian installer, desktop entry, example registry, commissioning capture and administration documentation. Execute installer on Debian.
 - [ ] M8. Run offscreen GUI and legacy Socket.IO tests after dependency install. Exercise demo and command-line CuraEngine on Debian. Then commission P3D02412 under supervision. Record results in docs/HARDWARE_TESTING.md.
+- [x] Implement Debian release staging, runtime and printer gates, WAL-aware backups, migrations, rollback, build identity and the updater launcher.
+- [ ] On eShopStudentHost, verify the legacy-venv conversion, menu and autostart, then rehearse rollback and reinstall with idle printers. Validate Git fetch after the upstream is configured.

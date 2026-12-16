@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Update PolarPrintStation
+Comment=Back up and update the print station
+Exec=sh @ARGS@
+Icon=system-software-update
+Categories=Education;Utility;
+Terminal=true
+StartupNotify=false

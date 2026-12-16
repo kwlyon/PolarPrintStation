@@ -1,0 +1,199 @@
+"""Exercise backups, migrations and cutover recovery without printer access."""
+
+from contextlib import closing
+import importlib.util
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from polarprintstation import migrations
+from polarprintstation.commissioning import Commissioning
+from polarprintstation.maintenance_check import inspect_state
+from polarprintstation.protocol import Telemetry
+from polarprintstation.station_lock import marker_path, station_lock
+from polarprintstation.storage import Store
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/debian_maintenance.py"
+spec = importlib.util.spec_from_file_location("debian_maintenance", SCRIPT)
+maintenance = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(maintenance)
+
+
+class MigrationTests(unittest.TestCase):
+    def test_migration_and_version_commit_together(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            migrations.migrate(db)
+            db.execute("INSERT INTO flags VALUES ('existing', 'preserved')")
+            db.commit()
+            changes = {**migrations.MIGRATIONS, 2: ("ALTER TABLE flags ADD COLUMN note TEXT", "bad SQL")}
+            with patch.object(migrations, "SCHEMA_VERSION", 2), patch.object(migrations, "MIGRATIONS", changes):
+                with self.assertRaises(sqlite3.OperationalError):
+                    migrations.migrate(db)
+                self.assertEqual(migrations.schema_version(db), 1)
+                self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(flags)")], ["name", "value"])
+                changes[2] = changes[2][:1]
+                self.assertEqual(migrations.migrate(db), 2)
+                self.assertEqual(migrations.migrate(db), 2)
+                self.assertEqual(db.execute("SELECT value FROM flags").fetchone(), ("preserved",))
+            with self.assertRaisesRegex(RuntimeError, "exceeds"):
+                migrations.migrate(db)
+            self.assertEqual(migrations.schema_version(db), 2)
+
+
+class MaintenanceTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "Git is required for upstream verification")
+    def test_fetches_commit_without_moving_installed_checkout(self):
+        with TemporaryDirectory(dir=SCRIPT.parents[1]) as directory:
+            root = Path(directory)
+            upstream, checkout = root / "upstream", root / "checkout"
+            def git(*args):
+                try:
+                    return maintenance.command("git", *args, capture_output=True, text=True).stdout.strip()
+                except maintenance.subprocess.CalledProcessError as error:
+                    if sys.platform == "win32" and "NtCreateDirectoryObject" in error.stderr:
+                        self.skipTest("The Windows sandbox blocks Git's shell subprocess")
+                    self.fail(error.stderr)
+            git("init", "-b", "main", upstream)
+            git("-C", upstream, "config", "user.name", "Updater Test")
+            git("-C", upstream, "config", "user.email", "updater@example.invalid")
+            git("-C", upstream, "commit", "--allow-empty", "-m", "Initial release")
+            git("clone", "--no-hardlinks", upstream, checkout)
+            old = git("-C", checkout, "rev-parse", "HEAD")
+            git("-C", upstream, "commit", "--allow-empty", "-m", "Next release")
+            new = git("-C", upstream, "rev-parse", "HEAD")
+            with patch.object(maintenance, "PROJECT", checkout):
+                self.assertEqual(maintenance.choose_revision(False), (old, new))
+                self.assertEqual(maintenance.choose_revision(True), (old, old))
+            self.assertEqual(git("-C", checkout, "rev-parse", "HEAD"), old)
+
+    def test_launcher_install_keeps_existing_live_entry(self):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", XDG_DATA_HOME=directory):
+            applications = Path(directory) / "applications"
+            applications.mkdir()
+            live = applications / "org.polarprintstation.desktop"
+            live.write_text("Existing custom launcher", encoding="utf-8")
+            data = Path("/data/Printing/PolarPrintStation")
+            maintenance.launchers(data, maintenance.PROJECT / ".venv")
+            maintenance.launchers(data, maintenance.PROJECT / ".venv")
+            self.assertEqual(live.read_text(encoding="utf-8"), "Existing custom launcher")
+            update = (applications / "org.polarprintstation.update.desktop").read_text(encoding="utf-8")
+            self.assertIn('Name=Update PolarPrintStation', update)
+            self.assertIn('Terminal=true', update)
+            self.assertIn(f'"--data-dir" "{maintenance.desktop_arg(data)[1:-1]}"', update)
+
+    def test_rollback_selects_only_databases_with_newer_schemas(self):
+        live, demo = map(str, maintenance.DATABASES)
+        record = {"schema": 1, "schemas": {live: 1}}
+        self.assertEqual(maintenance.rollback_databases(record, {live: 1, demo: 1}), [])
+        self.assertEqual(maintenance.rollback_databases(record, {live: 2, demo: 1}), [live])
+        with self.assertRaisesRegex(RuntimeError, "No compatible snapshot"):
+            maintenance.rollback_databases(record, {live: 1, demo: 2})
+
+    def test_backup_includes_committed_wal_and_restores_only_selected_database(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "station"
+            live = data / "live"
+            database = live / "station.sqlite3"
+            backup = root / "backup"
+            store = Store(database)
+            try:
+                store.set_flag("preference", "before")
+                (live / "commissioned.json").write_text("[]", encoding="utf-8")
+                (live / "station.lock").write_text("transient", encoding="utf-8")
+                (data / "custom-preferences").write_text("keep", encoding="utf-8")
+                self.assertTrue(database.with_suffix(".sqlite3-wal").exists())
+                self.assertEqual(maintenance.backup_data(data, backup),
+                                 {str(maintenance.DATABASES[0]): 1})
+                self.assertFalse((backup / "data/live/station.lock").exists())
+                self.assertEqual((backup / "data/custom-preferences").read_text(), "keep")
+                store.set_flag("preference", "after")
+            finally:
+                store.close()
+            (live / "commissioned.json").write_text("still current", encoding="utf-8")
+            maintenance.restore_databases(backup, data, [str(maintenance.DATABASES[0])])
+            restored = Store(database)
+            try:
+                self.assertEqual(restored.get_flag("preference"), "before")
+                self.assertEqual((live / "commissioned.json").read_text(), "still current")
+            finally:
+                restored.close()
+
+    def test_active_queue_refuses_even_if_printer_client_would_fail(self):
+        with TemporaryDirectory() as directory:
+            data = Path(directory)
+            store = Store(data / maintenance.DATABASES[0])
+            try:
+                job = store.add_job("part.stl", data / "part.stl", "", "200 Center")
+                store.reserve(job.id, "printer")
+            finally:
+                store.close()
+            with patch.object(maintenance.subprocess, "run") as network:
+                with self.assertRaisesRegex(RuntimeError, "active work"):
+                    maintenance.check_printers(Path("missing-python"), data, "192.168.10.0/24")
+                network.assert_not_called()
+
+    def test_network_timeout_cannot_override_known_print(self):
+        with TemporaryDirectory() as directory:
+            with patch.object(maintenance.subprocess, "run",
+                              side_effect=maintenance.subprocess.TimeoutExpired(
+                                  "probe", 45, output=b"ACTIVE PRINT DETECTED\n")):
+                with self.assertRaisesRegex(RuntimeError, "active work"):
+                    maintenance.check_printers(Path("fixture"), Path(directory), "192.168.10.0/24")
+
+    def test_idle_requires_measured_status_and_matching_identity(self):
+        record = Commissioning("SERIAL", "17.10.11", (0, "ready"), (6, "complete"),
+                               (), None, None, None, frozenset())
+        rules = {("serial", "17.10.11"): record}
+        ready = Telemetry.parse({"status": 0, "progress": "Ready"})
+        self.assertEqual(inspect_state(ready, ("SERIAL", "17.10.11"), "SERIAL", rules), "idle")
+        self.assertEqual(inspect_state(ready, ("OTHER", "17.10.11"), "SERIAL", rules), "unknown")
+        active = Telemetry.parse({"status": 4, "progress": "Paused"})
+        self.assertEqual(inspect_state(active, None, "SERIAL", {}), "active")
+
+    def test_legacy_cutover_recovers_environment_and_journal(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            link = root / ".venv"
+            link.mkdir()
+            (link / "legacy").touch()
+            parked = root / "legacy"
+            runtime = root / "candidate"
+            (runtime / "bin").mkdir(parents=True)
+            (runtime / "bin/python").touch()
+            previous = {"kind": "legacy", "path": str(parked)}
+            try:
+                maintenance.activate(link, {"kind": "managed", "path": str(runtime)}, parked)
+            except OSError as error:
+                if sys.platform != "win32" or getattr(error, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Creating directory symlinks requires Windows Developer Mode")
+            self.assertEqual(link.resolve(), runtime.resolve())
+            journal = root / "journal.json"
+            rollback = root / "rollback.json"
+            tx = {"previous": previous, "backup": str(root / "backup"), "legacy": str(parked),
+                  "db_restore": [], "previous_rollback": {"previous": "checkpoint"}}
+            maintenance.save_json(journal, tx)
+            maintenance.restore_transaction(journal, root, link, rollback, tx)
+            self.assertFalse(journal.exists())
+            self.assertFalse(link.is_symlink())
+            self.assertTrue((link / "legacy").exists())
+            self.assertFalse(parked.exists())
+            self.assertEqual(maintenance.read_json(rollback), {"previous": "checkpoint"})
+
+    @unittest.skipUnless(sys.platform == "linux", "Debian uses flock")
+    def test_station_lock_and_interruption_marker_block_startup(self):
+        with TemporaryDirectory() as directory:
+            data = Path(directory) / "data"
+            with station_lock(data):
+                with self.assertRaisesRegex(RuntimeError, "Close PolarPrintStation"):
+                    with station_lock(data, exclusive=True):
+                        self.fail("An update acquired an exclusive lock while the GUI held a shared lock")
+            marker_path(data).touch()
+            with self.assertRaisesRegex(RuntimeError, "interrupted update"):
+                with station_lock(data):
+                    self.fail("The GUI opened with an incomplete update")

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Added a Debian updater with Git fast-forward support, printer activity checks, full data snapshots, tested release staging, rollback and interruption recovery.
+- Added the XFCE **Update PolarPrintStation** entry and an About dialog with installed version and Git commit.
+- Added transactional schema migration and compatibility checks for existing database and job history.
+
 ## 0.1.0
 
 - Initialized a local project and documented the extracted Polar3D browser protocol.

@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .commissioning import (
-    CONTROL_LABELS, DEFAULT_DIAMETER, DEFAULT_HEIGHT, DEFAULT_HEATER_CEILING, LEGACY_GROUPS, PROFILE_ORDER,
+    DEFAULT_DIAMETER, DEFAULT_HEIGHT, PROFILE_ORDER, STATION_CONTROL_LABELS,
     VERIFICATION, commissioning_identity, idle_signatures, observed_idle,
 )
 from .firmware import adapter_for
@@ -83,10 +83,8 @@ class CommissionDialog(QDialog):
         limits = QFormLayout(limits_page)
         self.diameter = self._measurement(1000, " mm")
         self.height = self._measurement(1000, " mm")
-        self.temperature = self._measurement(500, " °C")
         limits.addRow("Printable diameter", self.diameter)
         limits.addRow("Printable height", self.height)
-        limits.addRow("Heater ceiling", self.temperature)
         self.complete_code = QSpinBox()
         self.complete_code.setRange(-1, 9999)
         self.complete_code.setSpecialValueText("Unset")
@@ -96,7 +94,7 @@ class CommissionDialog(QDialog):
         limits.addRow("Completion progress", self.complete_progress)
         self.complete_progress.textChanged.connect(lambda: self.checks["completion"].setChecked(False))
         self.complete_code.valueChanged.connect(lambda: self.checks["completion"].setChecked(False))
-        dimensions_note = label("Confirm the proposed 190 × 140 mm print envelope and 200 °C heater ceiling at the printer.", "subtle")
+        dimensions_note = label("Confirm the proposed 190 x 140 mm print envelope at the printer.", "subtle")
         dimensions_note.setWordWrap(True)
         limits.addRow(dimensions_note)
         tabs.addTab(limits_page, "Printable limits")
@@ -104,7 +102,7 @@ class CommissionDialog(QDialog):
         controls_page = QWidget()
         control_layout = QGridLayout(controls_page)
         self.control_boxes = {}
-        for index, (control, title) in enumerate(CONTROL_LABELS.items()):
+        for index, (control, title) in enumerate(STATION_CONTROL_LABELS.items()):
             box = QCheckBox(title)
             box.toggled.connect(lambda: self.checks["controls"].setChecked(False))
             self.control_boxes[control] = box
@@ -127,7 +125,6 @@ class CommissionDialog(QDialog):
             box.toggled.connect(lambda: self.checks["native_print"].setChecked(False))
         for field in (self.diameter, self.height):
             field.valueChanged.connect(lambda: self.checks["dimensions"].setChecked(False))
-        self.temperature.valueChanged.connect(lambda: self.checks["heater_limit"].setChecked(False))
 
         self.status = label("", "subtle")
         self.status.setWordWrap(True)
@@ -162,8 +159,7 @@ class CommissionDialog(QDialog):
                                 and (control not in adapter.new_approvals or record.control_protocol == record.firmware)))
         for field, value in (
                 (self.diameter, (record.diameter if record else None) or DEFAULT_DIAMETER),
-                (self.height, (record.height if record else None) or DEFAULT_HEIGHT),
-                (self.temperature, (record.max_temperature if record else None) or DEFAULT_HEATER_CEILING)):
+                (self.height, (record.height if record else None) or DEFAULT_HEIGHT)):
             field.setMaximum(max(field.maximum(), value))
             field.setValue(value)
         complete = record.complete if record else None
@@ -211,7 +207,7 @@ class CommissionDialog(QDialog):
         for control, box in self.control_boxes.items():
             supported = control in adapter.controls
             box.setEnabled(bool(identity and supported))
-            box.setText(CONTROL_LABELS[control] + (" (unsupported)" if not supported else ""))
+            box.setText(STATION_CONTROL_LABELS[control] + (" (unsupported)" if not supported else ""))
         if self.status_refresh:
             refresh = bool(view and view.adapter.reconnect_status)
             self.status_refresh.setVisible(refresh)
@@ -297,21 +293,17 @@ class CommissionDialog(QDialog):
 
     def _save(self):
         record = self.loaded_record
-        extras = (record.settings - CONTROL_LABELS.keys() - LEGACY_GROUPS.keys()) if record else set()
         code, progress = self.complete_code.value(), self.complete_progress.text().strip()
         checked = {key for key, box in self.checks.items() if box.isChecked()}
-        ceiling = record.max_temperature if record else None
-        if "heater_limit" in checked:
-            ceiling = self.temperature.value() or None
         draft = {
             "ready": self.ready,
             "complete": [code, progress] if code >= 0 or progress else None,
             "diameter_mm": self.diameter.value() or None,
             "height_mm": self.height.value() or None,
-            "max_temperature_c": ceiling,
+            "max_temperature_c": record.max_temperature if record else None,
             "profiles": [name for name, box in self.profile_boxes.items() if box.isChecked()],
-            "controls": sorted(extras | {key for key, box in self.control_boxes.items()
-                                         if box.isEnabled() and box.isChecked()}),
+            "controls": sorted(key for key, box in self.control_boxes.items()
+                               if box.isEnabled() and box.isChecked()),
         }
         try:
             self.save(self.identity, self.available, draft, checked)

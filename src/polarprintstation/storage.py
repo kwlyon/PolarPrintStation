@@ -13,7 +13,6 @@ from .protocol import NATIVE_PROFILES, stl_name
 
 OCCUPIED = ("Uploading", "Starting", "Printing", "Stop requested", "Needs review")
 TERMINAL = ("Completed", "Canceled", "Failed")
-DELETABLE = ("Queued", *TERMINAL)
 PRIVATE_PRINTER_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
@@ -186,15 +185,15 @@ class Store:
         if maintenance is not True:
             raise PermissionError("Enter maintenance mode to delete print history.")
         ids = tuple(dict.fromkeys(job_ids))
-        states = TERMINAL if finished_only else DELETABLE
-        placeholders = ",".join("?" for _ in states)
         with self.write():
             for job_id in ids:
-                result = self.connection.execute(
-                    f"DELETE FROM jobs WHERE id=? AND state IN ({placeholders})", (job_id, *states))
+                if finished_only:
+                    result = self.connection.execute(
+                        "DELETE FROM jobs WHERE id=? AND state IN (?,?,?)", (job_id, *TERMINAL))
+                else:
+                    result = self.connection.execute("DELETE FROM jobs WHERE id=?", (job_id,))
                 if result.rowcount != 1:
-                    raise ValueError("A job is missing or no longer eligible. No jobs were deleted. "
-                                     "Reconcile unresolved jobs before deletion.")
+                    raise ValueError("A job no longer matches the confirmed selection. No jobs were deleted.")
         return len(ids)
 
     def estimates(self, job_id, seconds, filament):

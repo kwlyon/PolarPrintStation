@@ -220,16 +220,19 @@ class Detail(QWidget):
         self.files.currentTextChanged.connect(self.chosen_file)
         right.addWidget(self.files, 2)
         panel = QGridLayout()
-        for index, (action, title) in enumerate((
-            ("refresh", "Refresh files"), ("refresh_status", "Refresh printer status"), ("upload", "Upload STL"), ("queue", "Queue STL"),
-            ("pause", "Pause"), ("resume", "Resume"), ("cold_pause", "Cold pause"),
-            ("stop", "Stop print"), ("maintenance", "Service tools"), ("commission", "Commission Printer"),
-            ("web_control", "Open printer web controls"),
+        for row, actions in enumerate((
+            (("refresh", "Refresh files"), ("upload", "Upload STL"), ("queue", "Queue STL")),
+            (("pause", "Pause"), ("resume", "Resume"), ("cold_pause", "Cold pause")),
+            (("stop", "Stop print"), ("filament", "Change Filament")),
+            (("commission", "Commission Printer"), ("refresh_status", "Refresh printer status")),
+            (("web_control", "Open printer web controls"),),
         )):
-            widget = button(title, lambda checked=False, key=action: self.request.emit(key),
-                            "stop" if action == "stop" else "primary" if action == "queue" else None)
-            self.controls[action] = widget
-            panel.addWidget(widget, index // 3, index % 3)
+            for column, (action, title) in enumerate(actions):
+                widget = button(title, lambda checked=False, key=action: self.request.emit(key),
+                                "stop" if action == "stop" else "primary" if action == "queue" else None)
+                self.controls[action] = widget
+                width = 3 if len(actions) == 1 else 1
+                panel.addWidget(widget, row, column, 1, width)
         right.addLayout(panel)
         self.commission_notice = label("Approve an onboard profile in maintenance mode before queueing prints here.", "subtle")
         self.commission_notice.setWordWrap(True)
@@ -258,8 +261,8 @@ class Detail(QWidget):
             if selected in view.files:
                 self.files.setCurrentRow(view.files.index(selected))
         for key, widget in self.controls.items():
-            if key != "refresh_status":
-                widget.setVisible(key not in {"maintenance", "commission", "web_control"} or allowed.get(key, False))
+            if key in {"commission", "web_control"}:
+                widget.setVisible(allowed.get(key, False))
             widget.setEnabled(allowed.get(key, False))
         self.commission_notice.setVisible(allowed.get("commission", False))
         data = dict(view.telemetry.raw) if view.telemetry else {}

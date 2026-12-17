@@ -1,5 +1,13 @@
 # Project status
 
+## 0.4.1 native web controls
+
+In Maintenance mode, open a real printer's detail page and select **Open printer web controls**. The station validates the registered address and opens the printer's native HTTP interface in the default browser. The shortcut is available when station telemetry is stale or disconnected.
+
+Verification on Windows. The suite ran 64 tests with 61 passing and three platform-dependent skips. The offscreen test verifies visibility, the browser URL, and the maintenance, demo and subnet guards.
+
+Next. Confirm the browser handoff and the native zeroing workflow on eShopStudentHost.
+
 ## 0.4.0 firmware adapters and queue maintenance
 
 Compared the supplied original browser interfaces and Socket.IO bundles. Firmware 17.10.11 keeps its existing protocol. Firmware 1.4.01 uses separate resume actions, approved legacy G-code translations, relative STL normalization and HTTP camera access. Unrecognized firmware is diagnostic-only. The original sources show no job-status poll. A manually confirmed legacy reconnect waits for actual status and native permission on the new socket. Temperature samples use their own freshness and never establish job readiness.

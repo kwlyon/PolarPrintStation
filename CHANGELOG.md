@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+- **Confirm plate & start** stays clickable and explains what needs attention when a job cannot start.
+- Recognize post-print status 6 on supported firmware. A fresh packet with an explicitly clear active model and new native print permission can make the printer available again.
+- Release the queue reservation when a tracked print ends and the same connection confirms the printer is ready. Jobs without a verified completion report appear as **Ended** until the operator records the outcome.
+
 ## 0.4.2
 
 - Added first-use Maintenance password setup, password changes and a built-in master password accepted at the regular prompt.

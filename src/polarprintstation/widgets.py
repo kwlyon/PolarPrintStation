@@ -224,6 +224,7 @@ class Detail(QWidget):
             ("refresh", "Refresh files"), ("refresh_status", "Refresh printer status"), ("upload", "Upload STL"), ("queue", "Queue STL"),
             ("pause", "Pause"), ("resume", "Resume"), ("cold_pause", "Cold pause"),
             ("stop", "Stop print"), ("maintenance", "Service tools"), ("commission", "Commission Printer"),
+            ("web_control", "Open printer web controls"),
         )):
             widget = button(title, lambda checked=False, key=action: self.request.emit(key),
                             "stop" if action == "stop" else "primary" if action == "queue" else None)
@@ -258,7 +259,7 @@ class Detail(QWidget):
                 self.files.setCurrentRow(view.files.index(selected))
         for key, widget in self.controls.items():
             if key != "refresh_status":
-                widget.setVisible(key not in {"maintenance", "commission"} or allowed.get(key, False))
+                widget.setVisible(key not in {"maintenance", "commission", "web_control"} or allowed.get(key, False))
             widget.setEnabled(allowed.get(key, False))
         self.commission_notice.setVisible(allowed.get("commission", False))
         data = dict(view.telemetry.raw) if view.telemetry else {}

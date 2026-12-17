@@ -15,8 +15,8 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, QLockFile, QSize, Qt, QTimer, QObject, pyqtSignal
-from PyQt5.QtGui import QImageReader
+from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, QLockFile, QSize, Qt, QTimer, QUrl, QObject, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QImageReader
 from PyQt5.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QMainWindow, QMessageBox,
@@ -517,7 +517,8 @@ class Window(QMainWindow):
         stored_allowed = self.maintenance or self.demo
         available = {"refresh": view.online, "upload": present and stored_allowed and view.state == "Ready",
                      "queue": present and stored_allowed and view.adapter.supported, "maintenance": self.maintenance,
-                     "commission": not view.commissioning or not view.commissioning.profiles}
+                     "commission": not view.commissioning or not view.commissioning.profiles,
+                     "web_control": self.maintenance and not self.demo}
         status_refresh = self.maintenance and view.adapter.reconnect_status
         self.detail.controls["refresh_status"].setVisible(status_refresh)
         blocker = self._status_refresh_blocker(view.printer.id) if status_refresh else ""
@@ -705,6 +706,16 @@ class Window(QMainWindow):
         name = item.text() if item else None
         if action == "commission":
             self._commission_printer(key)
+        elif action == "web_control":
+            if not self.maintenance or self.demo:
+                return
+            try:
+                address = printer_address(view.printer.address, self.network)
+            except ValueError as error:
+                self.notice(str(error))
+                return
+            if not QDesktopServices.openUrl(QUrl(f"http://{address}/")):
+                self.notice(f"Could not open the browser for {view.printer.name}.")
         elif action == "refresh_status":
             self._request_status_refresh(key)
         elif action == "maintenance":

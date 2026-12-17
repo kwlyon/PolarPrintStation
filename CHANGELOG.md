@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- Added first-use Maintenance password setup, password changes and a built-in master password accepted at the regular prompt.
+- Removed the in-app Service tools dialog and the related commissioning options. Use native web controls for manual adjustments. **Change Filament** is now on the printer page.
+- Maintenance can delete any selected queue record and manually reconcile an outcome while offline. Queue edits send no printer commands, preserve STL files and keep existing dispatch checks.
+
 ## 0.4.1
 
 - Added **Open printer web controls** to the printer detail page in Maintenance mode. It opens the registered printer address in the default browser even when station telemetry is unavailable.

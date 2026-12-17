@@ -1,5 +1,13 @@
 # Project status
 
+## 0.4.2 Maintenance access and queue administration
+
+Maintenance now prompts to set a station password at first entry. Subsequent access and the optional password change use the station's SQLite settings; the public master password works in the normal sign-in prompt. The printer page retains commissioned print controls and puts Change Filament directly on the page for Maintenance. Manual device adjustments use the existing native web shortcut.
+
+Maintenance can remove any selected queue records atomically or record a manual outcome for one job without telemetry. Bulk Clear Finished Jobs still applies to terminal records. Deletion and manual reconciliation preserve STL files and send no printer command. An in-flight start still gates a subsequent dispatch when its history record is edited or deleted.
+
+Verified on Windows with `QT_QPA_PLATFORM=offscreen` using `python -m unittest discover -s tests -v` (67 tests, 64 passed, three platform-dependent skips) and three consecutive runs of `python -m unittest discover -s tests -p test_gui.py -q` (eight passed per run). The tests used simulation or loopback. Next, apply 0.4.2 through Check for Updates on eShopStudentHost, then verify initial password setup and the printer web shortcut.
+
 ## 0.4.1 native web controls
 
 In Maintenance mode, open a real printer's detail page and select **Open printer web controls**. The station validates the registered address and opens the printer's native HTTP interface in the default browser. The shortcut is available when station telemetry is stale or disconnected.

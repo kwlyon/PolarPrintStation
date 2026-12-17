@@ -28,7 +28,17 @@ python -m venv .venv
 
 The **Offline G-code export** tools use a local CuraEngine installation and compatible Cura definitions. Its parameters apply to the offline export. Onboard jobs use the firmware configuration selected above. The printer queue accepts STL only.
 
-In **Maintenance**, select eligible queue rows and choose **Delete Permanently**, or choose **Clear Finished Jobs** for the completed, canceled and failed entries. The confirmation shows how many history records will be removed. Local models and printer-stored STL files are kept. Reconcile **Needs review** jobs before deleting them.
+## Maintenance mode
+
+Select **Enter maintenance** and set and confirm a station password the first time. On later visits, enter that password. While signed in, select **Change password** to set a new one.
+
+The built-in master password is **`Polar3D1064`**. Enter it in the ordinary Maintenance password prompt. It always grants access and leaves the station password as it was. After signing in with it, you can choose **Change password**. The master password is public in the default release, so anyone who knows it can enter Maintenance mode.
+
+To customize the master password for your deployment, edit `MASTER_PASSWORD` in [`src/polarprintstation/maintenance_password.py`](src/polarprintstation/maintenance_password.py), then rebuild or install from that checkout. Keep the change in your own Git branch or fork and include it when building future updates.
+
+On a printer's detail page, use **Open printer web controls** for temperature, homing, calibration and other manual adjustments. **Change Filament** is available on the same page in Maintenance during a print when the control has been commissioned. Use **Resume** after loading filament.
+
+In the print queue, select one or more records and choose **Delete Permanently**, including active or unresolved jobs. **Clear Finished Jobs** removes completed, canceled and failed entries. **Reconcile** lets you record an outcome for one selected job even if the printer is offline. These actions update queue history. Any physical print continues, and local and printer-stored STL files stay in place. Continue to verify the printer and clear the plate before starting another job.
 
 ## Live operation and development
 

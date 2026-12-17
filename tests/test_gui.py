@@ -450,7 +450,7 @@ class GuiTest(unittest.TestCase):
     def test_dashboard_detail_and_queue_in_demo(self):
         from PyQt5.QtCore import QLockFile
         from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QApplication
+        from PyQt5.QtWidgets import QApplication, QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.mesh import Mesh, write_stl
 
@@ -498,15 +498,28 @@ class GuiTest(unittest.TestCase):
                 window.table.setCurrentCell(0, 0)
                 start = window.queue_buttons["Confirm plate & start"]
                 self.assertTrue(start.isEnabled())
+                with (patch.object(QMessageBox, "question", return_value=QMessageBox.No) as confirm,
+                      patch.object(window.dispatch, "begin") as dispatch):
+                    start.click()
+                    wait_until(lambda: confirm.called, "Start did not request a clear-plate confirmation")
+                    dispatch.assert_not_called()
                 for key, view in window.views.items():
                     window.views[key] = replace(view, print_disabled=True, files_at=monotonic() - 60)
                 window._queue_control_states()
-                self.assertFalse(start.isEnabled())
+                self.assertTrue(start.isEnabled())
                 self.assertTrue(window.start_reasons.isVisible())
                 text = window.start_reasons.toPlainText()
                 self.assertIn("Demo 01", text)
                 self.assertIn("Native firmware has disabled print start", text)
                 self.assertIn("Printer file list is stale", text)
+                with (patch.object(QMessageBox, "information") as explain,
+                      patch.object(window.dispatch, "begin") as dispatch):
+                    start.click()
+                    self.assertIn("Native firmware has disabled print start", explain.call_args.args[-1])
+                    window.table.clearSelection()
+                    start.click()
+                    self.assertEqual(explain.call_args.args[-1], "Select a queued job to start.")
+                    dispatch.assert_not_called()
             finally:
                 window.close()
                 lock.unlock()

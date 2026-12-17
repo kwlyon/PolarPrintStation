@@ -13,6 +13,7 @@ from .protocol import NATIVE_PROFILES, stl_name
 
 OCCUPIED = ("Uploading", "Starting", "Printing", "Stop requested", "Needs review")
 TERMINAL = ("Completed", "Canceled", "Failed")
+FINISHED = (*TERMINAL, "Ended")
 PRIVATE_PRINTER_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
@@ -185,11 +186,12 @@ class Store:
         if maintenance is not True:
             raise PermissionError("Enter maintenance mode to delete print history.")
         ids = tuple(dict.fromkeys(job_ids))
+        placeholders = ",".join("?" for _ in FINISHED)
         with self.write():
             for job_id in ids:
                 if finished_only:
                     result = self.connection.execute(
-                        "DELETE FROM jobs WHERE id=? AND state IN (?,?,?)", (job_id, *TERMINAL))
+                        f"DELETE FROM jobs WHERE id=? AND state IN ({placeholders})", (job_id, *FINISHED))
                 else:
                     result = self.connection.execute("DELETE FROM jobs WHERE id=?", (job_id,))
                 if result.rowcount != 1:

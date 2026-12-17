@@ -170,7 +170,7 @@ class Polar4Tests(unittest.TestCase):
         job = self.new_job()
         self.dispatch.begin(job, POLAR4.id)
         self.observe(dict(IDLE, status=3, progress="Printing", stl=FILE))
-        self.observe(dict(IDLE, status=6, progress="Print complete"))
+        self.observe({"status": 6, "progress": "Print complete"})
         self.assertEqual(self.store.job(job.id).state, "Needs review")
         self.observe(dict(IDLE, status=3, progress="Printing", stl="other.stl"))
         with self.assertRaisesRegex(RuntimeError, "must match"):
@@ -316,3 +316,15 @@ class Polar4Tests(unittest.TestCase):
         self.assertIsNone(observed_idle(self.worker.snapshot))
         self.worker._event("statusUpdate", IDLE)
         self.assertEqual(observed_idle(self.worker.snapshot), (0, ""))
+
+    def test_stale_post_print_status_allows_supervised_refresh_after_native_enable(self):
+        self.commission()
+        self.observe(dict(IDLE, status=3, progress="Printing", stl=FILE))
+        self.worker._event("statusUpdate", dict(IDLE, status=6), received_at=monotonic() - 60)
+        self.assertIn("does not establish an idle", self.worker.snapshot.status_refresh_blocker())
+        self.worker._event("enablePrintFileUI", None)
+        view = self.worker.snapshot
+        self.assertEqual(view.status_refresh_blocker(), "")
+        self.assertFalse(view.start_ready)
+        self.worker._command("refresh_status", view.session, True)
+        self.assertFalse(self.worker.snapshot.online)

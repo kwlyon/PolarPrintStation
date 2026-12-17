@@ -19,6 +19,7 @@ class Dispatch:
         self.changed = changed
         self.waiting = {}
         self.pending_starts = {}
+        self.print_sessions = {}
 
     def candidates(self, job):
         return [key for key, reasons in self.start_options(job).items() if not reasons]
@@ -118,6 +119,7 @@ class Dispatch:
     def _finish(self, job_id, before, after, message):
         if self.store.transition(job_id, before, after, message):
             self.waiting.pop(job_id, None)
+            self.print_sessions.pop(job_id, None)
             self.notify(message)
             self.changed()
             return True
@@ -128,6 +130,7 @@ class Dispatch:
         count = self.store.delete_jobs(job_ids, maintenance=maintenance, finished_only=finished_only)
         for job_id in job_ids:
             self.waiting.pop(job_id, None)
+            self.print_sessions.pop(job_id, None)
         return count
 
     def observe(self, view):
@@ -171,16 +174,24 @@ class Dispatch:
                         or telemetry.filament and telemetry.filament != job.filament):
                     self.store.estimates(job.id, estimate or None, telemetry.filament or None)
                     self.changed()
+            if view.session is not None:
+                self.print_sessions[job.id] = view.session
             if job.state != "Stop requested":
                 return
-        if fresh and state == "Completed" and same_file and job.state in {"Starting", "Printing"}:
+        tracked = view.session is not None and self.print_sessions.get(job.id) is view.session
+        terminal_state = state in {"Completed", "Print ended"}
+        confirmed_completion = state == "Completed" and (same_file or tracked and view.start_ready)
+        if fresh and confirmed_completion and job.state in {"Starting", "Printing"}:
             if self._finish(job.id, job.state, "Completed", "Printer reported completion. Clear the plate before the next job."):
                 self.pending_starts.pop(key, None)
-        elif fresh and state == "Ready" and job.state == "Stop requested":
+        elif fresh and view.start_ready and job.state == "Stop requested":
             self._finish(job.id, job.state, "Canceled", "Printer reported ready after the operator requested stop")
+        elif fresh and tracked and view.start_ready and job.state == "Printing":
+            self._finish(job.id, "Printing", "Ended",
+                         "The printer cleared the job. Inspect the part to verify the print outcome.")
         elif (not fresh or state in {"Fault", "Controller not ready"}
                 or state in ACTIVE and telemetry and telemetry.file and not same_file
-                or state == "Completed" and not same_file
+                or terminal_state and not same_file and not (tracked and telemetry.active_file_clear)
                 or job.state == "Printing" and state == "Ready"
                 or now >= deadline):
             self._finish(job.id, job.state, "Needs review", "Inspect the printer and reconcile the job before starting again")

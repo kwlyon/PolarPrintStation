@@ -1,5 +1,11 @@
 # Project status
 
+## 0.4.3 Successive print dispatch
+
+The queue's **Confirm plate & start** control stays clickable and explains current blockers. The original web clients hide active-print controls at status 6. The station now recognizes that post-print state for supported firmware and can dispatch after an explicitly empty active model and new native print enable. A tracked job releases its reservation when the same session confirms renewed readiness. A job without a verified completion result shows **Ended**.
+
+Verification on Windows with `QT_QPA_PLATFORM=offscreen`. `python -m unittest discover -s tests -q` ran 70 tests with 67 passes and three platform-dependent skips. Three consecutive `python -m unittest discover -s tests -p test_gui.py -q` runs passed all eight GUI tests. Simulated status sequences cover both firmware generations, direct return to idle, renewed permission, a supervised legacy refresh, and missing or retained model fields. Next, verify the actual end-of-print status, progress, active-model field and native permission on eShopStudentHost.
+
 ## 0.4.2 Maintenance access and queue administration
 
 Maintenance now prompts to set a station password at first entry. Subsequent access and the optional password change use the station's SQLite settings; the public master password works in the normal sign-in prompt. The printer page retains commissioned print controls and puts Change Filament directly on the page for Maintenance. Manual device adjustments use the existing native web shortcut.

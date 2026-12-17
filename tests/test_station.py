@@ -311,7 +311,7 @@ class QueueTests(unittest.TestCase):
                 })
                 worker = PrinterWorker(printer, None, lambda _: None, {(serial.casefold(), "17.10.11"): profile})
                 # Distribute the firmware observations without opening a socket.
-                worker._update(online=True)
+                worker._update(online=True, session=object())
                 worker._event("getVersion", [{"serialNumber": serial, "currentVersion": "17.10.11"}])
                 worker._event("getStlFiles", [{"name": "test.stl"}])
                 worker._event("statusUpdate", {"status": 0, "progress": progress, "file": None})
@@ -332,7 +332,81 @@ class QueueTests(unittest.TestCase):
                 worker._event("statusUpdate", {"status": 3, "progress": "Printing", "file": "test.stl"})
                 self.dispatch.observe(worker.snapshot)
                 self.assertEqual(self.store.job(job.id).state, "Printing")
-                self.store.transition(job.id, "Printing", "Completed")
+                worker._event("enablePrintFileUI", None)
+                worker._event("statusUpdate", {"status": 0, "progress": progress, "file": None})
+                self.views["p"] = worker.snapshot
+                self.dispatch.observe(worker.snapshot)
+                self.assertEqual(self.store.job(job.id).state, "Ended")
+                self.assertIsNone(self.store.occupied("p"))
+
+    def test_post_print_requires_clear_model_and_new_native_permission(self):
+        from unittest.mock import Mock
+
+        first = self.store.add_job("test.stl", None, "p", "200 Center")
+        second = self.store.add_job("test.stl", None, "p", "200 Center")
+        for firmware, field in (("17.10.11", "file"), ("1.4.01", "stl")):
+            with self.subTest(firmware=firmware):
+                profile = Commissioning.from_record({
+                    "serial": self.printer.serial, "firmware": firmware, "ready": [0, ""],
+                    "profiles": ["200 Center"],
+                })
+                worker = PrinterWorker(self.printer, None, lambda _: None,
+                                       {(self.printer.serial.casefold(), firmware): profile})
+                worker.transport = Mock()
+                worker._event("connected", None)
+                worker._event("getVersion", [{"serialNumber": self.printer.serial, "currentVersion": firmware}])
+                worker._event("getStlFiles", [{"name": first.filename}])
+
+                def status(code, progress, model):
+                    worker._event("statusUpdate", {"status": code, "progress": progress, field: model})
+                    self.views["p"] = worker.snapshot
+                    self.dispatch.observe(worker.snapshot)
+
+                worker._event("enablePrintFileUI", None)
+                status(0, "", None)
+                self.dispatch.begin(first, "p")
+                worker._command("start", (first.filename, first.profile), False)
+                status(3, "Printing", first.filename)
+                self.assertEqual(self.store.job(first.id).state, "Printing")
+                status(6, "", None)
+                self.assertEqual(worker.snapshot.state, "Print ended")
+                self.assertIn("Waiting for the printer to re-enable printing after the last job",
+                              self.dispatch.start_blockers(second, "p"))
+                self.assertEqual(self.store.job(first.id).state, "Printing")
+                worker._event("enablePrintFileUI", None)
+                status(6, "", first.filename)
+                self.assertEqual(self.dispatch.candidates(second), [])
+                worker._event("disablePrintFileUI", None)
+                status(6, "", None)
+                self.assertEqual(self.dispatch.candidates(second), [])
+                worker._event("enablePrintFileUI", None)
+                status(6, "", None)
+                self.assertEqual(self.store.job(first.id).state, "Ended")
+                self.assertEqual(self.dispatch.candidates(second), ["p"])
+                path = self.temp / "upload.stl"
+                worker._command("upload", (path, lambda percent: None), False)
+                self.assertEqual(worker.transport.upload.call_args.args[0], path)
+                worker._command("start", (second.filename, second.profile), False)
+                self.assertEqual(worker.transport.send.call_args.args[0], "printFile")
+                self.assertFalse(worker.snapshot.start_ready)
+                self.assertEqual(self.store.delete_jobs([first.id], maintenance=True, finished_only=True), 1)
+                first = self.store.add_job("test.stl", None, "p", "200 Center")
+
+    def test_status_six_cannot_override_unknown_or_unsafe_telemetry(self):
+        from polarprintstation.printers import validate_action
+
+        view = self.views["p"]
+        view = replace(view, print_disabled=False, print_reenabled=True)
+        for sample in (
+                {"status": 6, "progress": ""},
+                {"status": 6, "progress": "", "file": {}},
+                {"status": 6, "progress": None, "file": None},
+                {"status": 6, "progress": "Serial Connection", "file": None},
+                {"status": 6, "progress": "Still printing", "file": None},
+                {"status": 0, "progress": "Uncommissioned state", "file": None}):
+            with self.subTest(sample=sample), self.assertRaises(RuntimeError):
+                validate_action(replace(view, telemetry=Telemetry.parse(sample)),
+                                "start", ("test.stl", "200 Center"))
 
     def test_blank_readiness_clears_on_reconnect_and_rejects_ambiguous_telemetry(self):
         from unittest.mock import Mock

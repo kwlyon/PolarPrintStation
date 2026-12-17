@@ -95,7 +95,7 @@ The updater takes a full snapshot of the custom data root, including both profil
 
 The station keeps a small rotating `station.log` beside the database. Use the printer detail view for live raw telemetry and recent native command responses.
 
-Maintenance mode in the GUI is operational separation. A shared Linux account still has its filesystem and Ethernet permissions. For enforced separation, administratively restrict maintenance files and printer-network access to a trusted Linux account or an authenticated broker service on a dedicated host. Students need no administrator password.
+On first entering Maintenance mode, set a local password. The station stores a salted password hash in its existing SQLite database. The public master password and instructions for customizing it are in the [README](../README.md#maintenance-mode). A shared Linux account still has its filesystem and Ethernet permissions. For enforced separation, administratively restrict maintenance files and printer-network access to a trusted Linux account or an authenticated broker service on a dedicated host. Students need no administrator password.
 
 ## Offline slicing
 

@@ -18,7 +18,7 @@ The capture uses only the source-derived read queries and known configuration UR
 
 1. With the station in read-only mode, observe the original local interface on one printer. Establish its physical stop procedure before any heating or motion. Identify a genuinely idle status signature and observe when its file field becomes clear. Verify the connection-only and fault cases.
 2. Review the captured onboard configuration contents and verify build-plate diameter, printable height, material temperature ceiling, coordinate conventions, and allowable motion with that exact unit. Record the approved configurations by name. Keep unverified profiles disabled.
-3. Under supervision, verify heater-off and target regulation, homing and centering, and the native calibration commands separately. Use only verified limits. Check that cold extrusion and unapproved manual motion are unavailable.
+3. Use the original web interface to verify heater-off and target regulation, homing and centering, and calibration separately under supervision. Use only verified limits.
 4. Upload a small member-verified STL and use a single approved onboard configuration on a clear plate. Observe slicing, heating, actual extrusion, elapsed time, filenames, and native status transitions. Record pause, resume, cold pause, filament change, stop and completion separately. A socket response alone does not establish motion or printer state.
 5. Observe a disconnect during a supervised print and confirm its physical behavior before reconnecting. Confirm stale commands are inhibited, no job restarts itself and an occupied plate requires operator action. Test a print started in the original interface and verify the station never sends a competing start.
 6. Enable only the capabilities recorded below. Repeat as necessary for a different printer or firmware. Test the station against the captured state signatures before enabling student use.
@@ -27,11 +27,11 @@ The capture uses only the source-derived read queries and known configuration UR
 
 1. Enter maintenance mode and open **Manage Printers**. Add the printer by its configured address if needed. Select it and choose **Commission Printer**.
 2. Compare the discovered serial, firmware, MAC if reported, and live status with the physical printer. The dialog reads telemetry and the four known onboard configuration URLs. Wait for the verified idle signature and use **Review file** to inspect each retrieved profile before approving it.
-3. On **Printable limits**, confirm or edit the suggested 190 mm diameter and 140 mm height after measuring the usable envelope. Set a verified heater ceiling before approving heater controls. If you have observed a distinct terminal status after a native print, record its code and progress in the optional completion fields.
+3. On **Printable limits**, confirm or edit the suggested 190 mm diameter and 140 mm height after measuring the usable envelope. If you have observed a distinct terminal status after a native print, record its code and progress in the optional completion fields.
 4. Use the native interface and supervise the checks described above. Approve each verified operation on **Approved controls**, then complete the **Verification checklist** and save. Commissioning responds immediately in the station and remains tied to the unit's serial and firmware.
 5. To review or edit an existing record, select the same printer in **Manage Printers** and reopen **Commission Printer**. Previously approved profiles and controls are preselected. You can review saved values while the printer is offline. To save, reconnect and verify the current identity, live idle status and checklist. A job reserved to the printer must be resolved first.
 
-The dialog stores records in the existing `live/commissioned.json` under the station data root. Demo mode keeps its own records. Updating one unit preserves the records for other serials and firmware versions. The registry and jobs remain in SQLite. Legacy grouped heat, motion and calibration approvals appear as individual controls in the editor, so existing approvals can be narrowed as needed.
+The dialog stores records in the existing `live/commissioned.json` under the station data root. Demo mode keeps its own records. Updating one unit preserves the records for other serials and firmware versions. The registry and jobs remain in SQLite. Existing heater, motion and calibration entries are retained for compatibility with earlier versions.
 
 ### Record fields
 
@@ -42,7 +42,7 @@ The dialog stores records in the existing `live/commissioned.json` under the sta
 | complete | Optional two-element array of observed terminal status code and exact progress string |
 | profiles | Array of exact display names from the inspected onboard configs, such as `200 Center` after verification |
 | diameter_mm, height_mm | Measured permitted circular printing envelope. Both required for locally prepared STL dispatch |
-| max_temperature_c | Approved extruder limit. Required for the explicit temperature controls |
+| max_temperature_c | Historical extruder limit retained for compatibility |
 | controls | Individual verified operations selected in the dialog. Existing records can also contain the legacy `heat`, `motion`, and `calibration` groups. |
 
 The two observed 17.10.11 units detect different ready signatures in the dialog. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. An empty signature requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
@@ -56,7 +56,7 @@ After installing 0.4.0, open **Maintenance → Manage Printers → Polar4 → Co
 ```
 
 1. Physically verify idle and a clear plate. If job status is stale, select **Refresh printer status**, confirm idle, and check that a new `statusUpdate` and `enablePrintFileUI` arrive. Repeat while physically idle to establish whether each connection reliably sends a fresh snapshot. During a supervised native print, observe the existing socket without intentionally reconnecting. Record whether status stays fresh and whether the model name agrees.
-2. Review the four onboard profiles. Measure the usable diameter and height and verify the proposed 190 × 140 mm limits. Approve a heater ceiling only after physical verification, starting from the editable 200 °C proposal. Verify temperature and the camera on the actual device. If inspecting `M105` in the original maintenance interface, record the complete read-only response and whether it reports a target.
+2. Review the four onboard profiles. Measure the usable diameter and height and verify the proposed 190 × 140 mm limits. Verify temperature and the camera on the actual device. If inspecting `M105` in the original maintenance interface, record the complete read-only response and whether it reports a target.
 3. Supervise a small print in the original interface on a clear plate. Compare the upload path, start payload and selected profile against [PRINTER_PROTOCOL.md](PRINTER_PROTOCOL.md). Record running and terminal frames, pause and both special resume states if you intend to approve them, and the hardware stop outcome. Leave the optional completion signature unset if the controller returns directly to idle.
 4. Approve only the verified profiles and controls. Reconfirm current idle in the dialog just before saving. If status went stale while reviewing, refresh again while physically idle. The dialog retains the same printer's draft and asks for fresh idle confirmation. Interactive calibration and EEPROM changes use the original interface under supervision.
 5. Dispatch a small job from the station under supervision. Confirm the queue associates its model, stop and completion with the correct job. If the outcome becomes uncertain, inspect and reconcile it before any retry.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Added **Open printer web controls** to the printer detail page in Maintenance mode. It opens the registered printer address in the default browser even when station telemetry is unavailable.
+
 ## 0.4.0
 
 - Added separate adapters for Polar3D firmware 17.10.11 and 1.4.01. Unrecognized firmware allows diagnostics only.

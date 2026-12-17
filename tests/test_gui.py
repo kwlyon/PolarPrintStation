@@ -15,6 +15,48 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 is required for the offscreen GUI test")
 class GuiTest(unittest.TestCase):
+    def test_native_web_controls_only_open_in_live_maintenance(self):
+        from PyQt5.QtCore import QLockFile
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from polarprintstation.app import Window
+        from polarprintstation.printers import Printer, Snapshot
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            lock = QLockFile(str(path / "test.lock"))
+            self.assertTrue(lock.tryLock(0))
+            window = Window(path, IPv4Network("192.168.10.0/24"), False, lock)
+            window.show()
+            printer = Printer("polar4", "Polar4", "192.168.10.104")
+            window.views[printer.id] = Snapshot(printer)
+            try:
+                window._open_printer(printer.id)
+                control = window.detail.controls["web_control"]
+                with patch("polarprintstation.app.QDesktopServices.openUrl", return_value=True) as open_url:
+                    self.assertTrue(control.isHidden())
+                    window._detail_request("web_control")
+                    open_url.assert_not_called()
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                        window._toggle_mode()
+                    self.assertTrue(control.isVisible())
+                    control.click()
+                    open_url.assert_called_once()
+                    self.assertEqual(open_url.call_args.args[0].toString(), "http://192.168.10.104/")
+                    open_url.reset_mock()
+                    window.views[printer.id] = Snapshot(replace(printer, address="192.168.1.104"))
+                    control.click()
+                    open_url.assert_not_called()
+                    window.demo = True
+                    window._render_detail()
+                    self.assertTrue(control.isHidden())
+                    window._detail_request("web_control")
+                    open_url.assert_not_called()
+            finally:
+                window.close()
+                lock.unlock()
+                application.processEvents()
+
     def test_queue_permanent_deletion_is_maintenance_only_and_refreshes_rows(self):
         from PyQt5.QtCore import QItemSelectionModel, QLockFile
         from PyQt5.QtWidgets import QApplication, QMessageBox

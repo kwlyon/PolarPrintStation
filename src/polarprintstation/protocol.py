@@ -159,6 +159,17 @@ class Telemetry:
     def active_file_clear(self):
         return self.file == ""
 
+    @property
+    def post_print(self):
+        if self.code != 6 or self.ready_signature[1] is None:
+            return False
+        text = self.progress.casefold()
+        if self.state() in ACTIVE | {"Fault", "Controller not ready"}:
+            return False
+        in_progress = re.search(r"\b(printing|heating|slicing|paus(?:ed|ing)|busy|updating)\b", text)
+        ended = re.search(r"\b(completed?|finished|cancell?ed|stopped)\b", text)
+        return not in_progress or bool(ended)
+
     def state(self, ready=None, complete=None, *, print_enabled=False):
         text = self.progress.casefold()
         if "serial connection" in text:

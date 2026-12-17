@@ -36,7 +36,7 @@ from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
 from .protocol import ACTIVE
 from .simulator import SCENARIOS, Simulator
-from .storage import OCCUPIED, Store, TERMINAL, make_printers, printer_address
+from .storage import FINISHED, OCCUPIED, Store, TERMINAL, make_printers, printer_address
 from .station_lock import station_lock
 from .transport import NativeTransport, retrieve_onboard_profiles
 from .updates import UpdateContext, check_update
@@ -440,7 +440,12 @@ class Window(QMainWindow):
             else:
                 with self.identity_lock:
                     self.identities[key] = record.serial.casefold()
+        previous = self.views[key]
         self.views[key] = replace(snapshot, printer=record)
+        if (snapshot.status_at != previous.status_at or snapshot.telemetry is not previous.telemetry
+                or snapshot.print_disabled != previous.print_disabled or snapshot.print_reenabled != previous.print_reenabled
+                or snapshot.session is not previous.session):
+            self.dispatch.observe(self.views[key])
         self._sync_camera(key)
 
     def _sync_camera(self, key):
@@ -528,7 +533,7 @@ class Window(QMainWindow):
         view = self.views[self.current]
         present = view.online and bool(view.serial) and not view.identity_conflict
         stored_allowed = self.maintenance or self.demo
-        available = {"refresh": view.online, "upload": present and stored_allowed and view.state == "Ready",
+        available = {"refresh": view.online, "upload": present and stored_allowed and view.start_ready,
                      "queue": present and stored_allowed and view.adapter.supported,
                      "commission": not view.commissioning or not view.commissioning.profiles,
                      "web_control": self.maintenance and not self.demo}
@@ -878,14 +883,13 @@ class Window(QMainWindow):
             button.setVisible(self.maintenance)
         if self.maintenance:
             self.delete_selected.setEnabled(bool(self._selected_job_ids()))
-            self.delete_finished.setEnabled(any(job.state in TERMINAL for job in self.store.jobs()))
+            self.delete_finished.setEnabled(any(job.state in FINISHED for job in self.store.jobs()))
         job = self._selected_job()
         pending = bool(job and job.state == "Queued")
         for title in ("Move up", "Move down", "Cancel pending"):
             self.queue_buttons[title].setEnabled(pending)
         options = self.dispatch.start_options(job) if pending else {}
         can_start = pending and any(not reasons for reasons in options.values())
-        self.queue_buttons["Confirm plate & start"].setEnabled(can_start)
         if can_start:
             details = ""
         elif not job:
@@ -936,7 +940,7 @@ class Window(QMainWindow):
             self.notice("Enter maintenance mode to delete print history.")
             return
         if finished:
-            ids = tuple(job.id for job in self.store.jobs() if job.state in TERMINAL)
+            ids = tuple(job.id for job in self.store.jobs() if job.state in FINISHED)
         else:
             ids = self._selected_job_ids()
         if not ids:
@@ -997,11 +1001,10 @@ class Window(QMainWindow):
 
     def _start_job(self):
         job = self._selected_job()
-        if not job or job.state != "Queued":
-            return
-        candidates = self.dispatch.candidates(job)
+        candidates = self.dispatch.candidates(job) if job and job.state == "Queued" else []
         if not candidates:
             self._queue_control_states()
+            QMessageBox.information(self, "Print queue", self.start_reasons.toPlainText())
             return
         if job.local_path:
             volumes = [(key, self.views[key].commissioning.diameter, self.views[key].commissioning.height)

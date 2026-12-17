@@ -55,6 +55,7 @@ class Snapshot:
     scenario: str = "Normal"
     mac: str = ""
     session: object = None
+    print_reenabled: bool = False
 
     @property
     def adapter(self):
@@ -87,7 +88,8 @@ class Snapshot:
             return "This printer already has fresh job status."
         if (self.print_disabled is True or self.telemetry and (
                 not self.telemetry.active_file_clear
-                or self.telemetry.ready_signature not in idle_signatures(self, self.commissioning))):
+                or (self.telemetry.ready_signature not in idle_signatures(self, self.commissioning)
+                    and not self.post_print_clear))):
             return "The last controller status does not establish an idle printer. Use its native interface."
         return ""
 
@@ -103,9 +105,23 @@ class Snapshot:
         if self.firmware and not self.adapter.supported:
             return "Diagnostics only"
         ready = profile.ready if profile and self.print_disabled is not True else None
-        return self.telemetry.state(ready,
-                                    profile.complete if profile else None,
-                                    print_enabled=self.print_disabled is False)
+        state = self.telemetry.state(ready, profile.complete if profile else None,
+                                     print_enabled=self.print_disabled is False)
+        if state == "Unknown" and self.adapter.supported and self.telemetry.post_print:
+            return "Print ended"
+        return state
+
+    @property
+    def post_print_clear(self):
+        return bool(
+            self.commissioning and self.adapter.supported and self.telemetry
+            and self.telemetry.post_print and self.telemetry.active_file_clear
+            and self.print_disabled is False and self.print_reenabled)
+
+    @property
+    def start_ready(self):
+        state = self.state
+        return state == "Ready" or state in {"Print ended", "Completed"} and self.post_print_clear
 
     def start_blockers(self, name, config, *, uploading=False):
         reasons = []
@@ -133,13 +149,14 @@ class Snapshot:
             reasons.append(f"Onboard profile {config!r} is not approved for this printer")
 
         ready = profile.ready if profile else None
+        post_print = self.telemetry and self.telemetry.post_print and self.adapter.supported
         if self.telemetry:
             if not self.telemetry.active_file_clear:
                 if self.telemetry.file:
                     reasons.append(f"Printer reports active file {self.telemetry.file!r}")
                 else:
                     reasons.append("Waiting for the printer to report an empty active file")
-            if ready and self.telemetry.ready_signature != ready:
+            if ready and self.telemetry.ready_signature != ready and not post_print:
                 actual_code, actual_progress = self.telemetry.ready_signature
                 reasons.append(f"Reported status {actual_code}, progress {actual_progress!r} "
                                f"differs from commissioned ready status {ready[0]}, progress {ready[1]!r}")
@@ -149,6 +166,8 @@ class Snapshot:
 
         if self.print_disabled:
             reasons.append("Native firmware has disabled print start")
+        elif post_print and not self.print_reenabled:
+            reasons.append("Waiting for the printer to re-enable printing after the last job")
         elif ready == BLANK_READY and self.print_disabled is None:
             reasons.append("Waiting for native firmware to enable print start")
 
@@ -160,7 +179,7 @@ class Snapshot:
             reasons.append(f"File {name!r} is already stored on the printer")
         elif not uploading and self.files_at >= 0 and name not in self.files:
             reasons.append(f"File {name!r} is missing from the printer file list")
-        if not reasons and self.state != "Ready":
+        if not reasons and not self.start_ready:
             reasons.append("The controller has not reached its commissioned ready state")
         return reasons
 
@@ -334,6 +353,7 @@ class PrinterWorker:
         if event == "connected":
             self._update(online=True, status_at=-1e9, telemetry=None, files=(), files_at=-1e9,
                          serial="", firmware="", commissioning=None, print_disabled=None,
+                         print_reenabled=False,
                          camera_on=None, latest_temperature=None, temperature_at=-1e9,
                          last_requested_target=None, mac="", session=object())
             for query in QUERIES:
@@ -341,7 +361,8 @@ class PrinterWorker:
             self.refresh_at = monotonic() + 25
         elif event == "disconnected":
             self.reconnect_at = monotonic() + ConnectionRetry
-            self._update(online=False, status_at=-1e9, temperature_at=-1e9, print_disabled=None, session=None)
+            self._update(online=False, status_at=-1e9, temperature_at=-1e9, print_disabled=None,
+                         print_reenabled=False, session=None)
             if data:
                 self._note(data)
         elif not current.online:
@@ -351,7 +372,8 @@ class PrinterWorker:
             if identity is None:
                 self._note("Malformed version response")
                 self._update(serial="", firmware="", commissioning=None, telemetry=None, status_at=-1e9,
-                             print_disabled=None, latest_temperature=None, temperature_at=-1e9)
+                             print_disabled=None, print_reenabled=False,
+                             latest_temperature=None, temperature_at=-1e9)
                 return
             serial, firmware = identity
             adapter = adapter_for(firmware, simulated=current.simulated)
@@ -361,6 +383,7 @@ class PrinterWorker:
             changes = {}
             if current.serial and (current.serial.casefold(), current.firmware) != (serial.casefold(), firmware):
                 changes = dict(telemetry=None, status_at=-1e9, files=(), files_at=-1e9, print_disabled=None,
+                               print_reenabled=False,
                                latest_temperature=None, temperature_at=-1e9, last_requested_target=None)
             elif not current.firmware and current.telemetry:
                 status = adapter.status(current.telemetry.raw)
@@ -385,6 +408,8 @@ class PrinterWorker:
                     self._note("Malformed statusUpdate")
                 return
             measured = self._temperature_fields(telemetry.current, now, telemetry.target) if current.firmware else {}
+            if telemetry.state() in ACTIVE:
+                measured["print_reenabled"] = False
             self._update(telemetry=telemetry, status_at=now, **measured)
         elif event == "temperature":
             measured = self._temperature_fields(number(data), now, current.controller_target)
@@ -394,7 +419,8 @@ class PrinterWorker:
             if current.adapter.camera_toggle:
                 self._update(camera_on=event == "camOn")
         elif event in {"disablePrintFileUI", "enablePrintFileUI"}:
-            self._update(print_disabled=event == "disablePrintFileUI")
+            disabled = event == "disablePrintFileUI"
+            self._update(print_disabled=disabled, print_reenabled=not disabled)
         else:
             self._note(f"{event}: {data}")
 
@@ -447,7 +473,7 @@ class PrinterWorker:
             if not self.snapshot.serial or self.snapshot.identity_conflict or self.conflict(
                     self.snapshot.printer.id, self.snapshot.serial):
                 raise RuntimeError("Printer identity must be established before modifying stored files")
-            if self.snapshot.state != "Ready" or self.snapshot.print_disabled:
+            if not self.snapshot.start_ready:
                 raise RuntimeError("Printer must be ready before uploading an STL")
             path, progress = payload
             name = stl_name(Path(path).name)
@@ -462,6 +488,8 @@ class PrinterWorker:
         if self.snapshot.serial and self.conflict(self.snapshot.printer.id, self.snapshot.serial):
             raise RuntimeError("Printer identity is already registered to another address")
         commands = validate_action(self.snapshot, action, payload, maintenance)
+        if action == "start":
+            self._update(print_reenabled=False)
         for index, (event, wire_payload) in enumerate(commands):
             try:
                 self.transport.send(event, wire_payload)

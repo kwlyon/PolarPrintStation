@@ -15,6 +15,73 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 is required for the offscreen GUI test")
 class GuiTest(unittest.TestCase):
+    def enter_maintenance(self, window):
+        from PyQt5.QtWidgets import QInputDialog
+
+        with patch.object(QInputDialog, "getText", return_value=("operator passphrase", True)):
+            window.mode.click()
+        self.assertTrue(window.maintenance)
+
+    def test_maintenance_password_setup_change_and_master_login(self):
+        from PyQt5.QtCore import QLockFile
+        from PyQt5.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
+        from polarprintstation.app import Window
+        from polarprintstation.maintenance_password import PASSWORD_FLAG
+        from polarprintstation.storage import Store
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            lock = QLockFile(str(path / "test.lock"))
+            self.assertTrue(lock.tryLock(0))
+            window = Window(path, IPv4Network("192.168.10.0/24"), False, lock)
+            window.show()
+            try:
+                with (patch.object(QInputDialog, "getText", side_effect=[("first", True), ("typo", True)]) as prompt,
+                      patch.object(QMessageBox, "warning") as warning):
+                    window.mode.click()
+                    self.assertFalse(window.maintenance)
+                    self.assertTrue(window.change_password.isHidden())
+                    self.assertIsNone(window.store.get_flag(PASSWORD_FLAG))
+                    warning.assert_called_once()
+                    self.assertTrue(all(call.args[-1] == QLineEdit.Password for call in prompt.call_args_list))
+                self.enter_maintenance(window)
+                self.assertTrue(window.change_password.isVisible())
+                original = window.store.get_flag(PASSWORD_FLAG)
+                self.assertNotIn("operator passphrase", original)
+                window.mode.click()
+                with (patch.object(QInputDialog, "getText", return_value=("bad password", True)),
+                      patch.object(QMessageBox, "warning") as warning):
+                    window.mode.click()
+                    window._change_password()
+                    warning.assert_called_once()
+                    self.assertFalse(window.maintenance)
+                    self.assertEqual(window.store.get_flag(PASSWORD_FLAG), original)
+                with patch.object(QInputDialog, "getText", return_value=("Polar3D1064", True)):
+                    window.mode.click()
+                self.assertTrue(window.maintenance)
+                self.assertEqual(window.store.get_flag(PASSWORD_FLAG), original)
+                with patch.object(QInputDialog, "getText", return_value=("new password", True)):
+                    window.change_password.click()
+                window.mode.click()
+                with (patch.object(QInputDialog, "getText", return_value=("operator passphrase", True)),
+                      patch.object(QMessageBox, "warning")):
+                    window.mode.click()
+                self.assertFalse(window.maintenance)
+                with patch.object(QInputDialog, "getText", return_value=("new password", True)):
+                    window.mode.click()
+                self.assertTrue(window.maintenance)
+                self.assertNotEqual(window.store.get_flag(PASSWORD_FLAG), original)
+            finally:
+                window.close()
+                lock.unlock()
+                application.processEvents()
+            stored = Store(path / "station.sqlite3")
+            try:
+                self.assertNotIn("new password", stored.get_flag(PASSWORD_FLAG))
+            finally:
+                stored.close()
+
     def test_native_web_controls_only_open_in_live_maintenance(self):
         from PyQt5.QtCore import QLockFile
         from PyQt5.QtWidgets import QApplication, QMessageBox
@@ -37,8 +104,12 @@ class GuiTest(unittest.TestCase):
                     self.assertTrue(control.isHidden())
                     window._detail_request("web_control")
                     open_url.assert_not_called()
-                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-                        window._toggle_mode()
+                    self.enter_maintenance(window)
+                    self.assertNotIn("maintenance", window.detail.controls)
+                    self.assertTrue(window.detail.controls["filament"].isVisible())
+                    with patch.object(window, "notice") as notice:
+                        window.issue(printer.id, "home", maintenance=True)
+                        notice.assert_called_once_with("This operation is unavailable in the station.")
                     self.assertTrue(control.isVisible())
                     control.click()
                     open_url.assert_called_once()
@@ -59,7 +130,7 @@ class GuiTest(unittest.TestCase):
 
     def test_queue_permanent_deletion_is_maintenance_only_and_refreshes_rows(self):
         from PyQt5.QtCore import QItemSelectionModel, QLockFile
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QApplication, QInputDialog, QMessageBox
         from polarprintstation.app import Window
 
         application = QApplication.instance() or QApplication([])
@@ -86,7 +157,7 @@ class GuiTest(unittest.TestCase):
                 self.assertTrue(window.delete_finished.isHidden())
                 window._delete_queue_jobs(finished=True)
                 self.assertEqual(len(window.store.jobs()), 4)
-                window._toggle_mode()
+                self.enter_maintenance(window)
                 selection = window.table.selectionModel()
                 for row in (0, 1):
                     selection.select(window.table.model().index(row, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
@@ -105,7 +176,18 @@ class GuiTest(unittest.TestCase):
                 self.assertEqual(window.store.occupied("demo-1").id, unresolved.id)
                 self.assertEqual(model.read_bytes(), b"source model")
                 window.table.selectRow(0)
-                self.assertFalse(window.delete_selected.isEnabled())
+                self.assertTrue(window.delete_selected.isEnabled())
+                self.assertTrue(window.queue_buttons["Reconcile"].isEnabled())
+                window.views["demo-1"] = replace(window.views["demo-1"], online=False)
+                with (patch.object(QInputDialog, "getItem", return_value=("Failed", True)),
+                      patch.object(window.dispatch, "issue") as issue):
+                    window.queue_buttons["Reconcile"].click()
+                    self.assertEqual(window.store.job(unresolved.id).state, "Failed")
+                    issue.assert_not_called()
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                    window.table.selectRow(0)
+                    window.delete_selected.click()
+                self.assertEqual(window.table.rowCount(), 0)
                 window._toggle_mode()
                 self.assertTrue(window.delete_selected.isHidden())
                 self.assertTrue(window.delete_finished.isHidden())
@@ -141,9 +223,9 @@ class GuiTest(unittest.TestCase):
         try:
             self.assertTrue(dialog.status_refresh.isEnabled())
             self.assertFalse(dialog.save_button.isEnabled())
-            self.assertFalse(dialog.control_boxes["wizard"].isEnabled())
-            self.assertIn("unsupported", dialog.control_boxes["camera"].text())
-            self.assertEqual(dialog.temperature.value(), 200)
+            self.assertNotIn("wizard", dialog.control_boxes)
+            self.assertNotIn("camera", dialog.control_boxes)
+            self.assertNotIn("heater_limit", dialog.checks)
             dialog.profile_boxes["200 Center"].setChecked(True)
             dialog.diameter.setValue(185)
             dialog.checks["dimensions"].setChecked(True)
@@ -237,7 +319,7 @@ class GuiTest(unittest.TestCase):
             window.show()
             try:
                 self.assertFalse(window.update_check.isVisible())
-                window._toggle_mode()
+                self.enter_maintenance(window)
                 self.assertTrue(window.update_check.isVisible())
                 pending = window.store.add_job("part.stl", path / "part.stl", "", "200 Center")
                 window.store.reserve(pending.id, "demo-1")
@@ -309,15 +391,15 @@ class GuiTest(unittest.TestCase):
                     self.assertEqual(dialog.available.keys(), dialog.profile_boxes.keys())
                     dialog.profile_boxes["200 Center"].setChecked(True)
                     if updating:
-                        self.assertTrue(dialog.control_boxes["z_up"].isChecked())
-                        dialog.control_boxes["z_up"].setChecked(False)
-                        dialog.control_boxes["home"].setChecked(True)
+                        self.assertTrue(dialog.control_boxes["filament"].isChecked())
+                        dialog.control_boxes["filament"].setChecked(False)
+                        dialog.control_boxes["stop"].setChecked(True)
                         dialog.diameter.setValue(185)
                     else:
                         self.assertEqual(dialog.diameter.value(), 190)
                         self.assertEqual(dialog.height.value(), 140)
-                        self.assertFalse(dialog.control_boxes["home"].isChecked())
-                        dialog.control_boxes["z_up"].setChecked(True)
+                        self.assertFalse(dialog.control_boxes["stop"].isChecked())
+                        dialog.control_boxes["filament"].setChecked(True)
                     for key in ("idle", "dimensions", "native_print", "controls"):
                         dialog.checks[key].setChecked(True)
                     dialog.save_button.click()
@@ -342,7 +424,7 @@ class GuiTest(unittest.TestCase):
 
             try:
                 window.show()
-                window._toggle_mode()
+                self.enter_maintenance(window)
                 with patch.object(QDialog, "exec_", modal), patch.object(QMessageBox, "warning",
                         side_effect=lambda *args: self.fail(str(args[-1]))):
                     window._manage()
@@ -351,8 +433,8 @@ class GuiTest(unittest.TestCase):
                 self.assertEqual(seen[0], seen[1])
                 view = window.views[seen[0]]
                 self.assertEqual(view.commissioning.diameter, 185)
-                self.assertTrue(view.commissioning.allows("home"))
-                self.assertFalse(view.commissioning.allows("z_up"))
+                self.assertTrue(view.commissioning.allows("stop"))
+                self.assertFalse(view.commissioning.allows("filament"))
                 worker = window.workers[seen[0]]
                 worker.submit("scenario", "Disconnect").result(1)
                 wait_until(lambda: not window.views[seen[0]].online)

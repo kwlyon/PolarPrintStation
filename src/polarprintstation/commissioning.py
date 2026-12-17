@@ -12,7 +12,6 @@ DEMO_PROFILES = tuple(NATIVE_PROFILES)
 PROFILE_ORDER = ("200 Center", "320 Center", "200 Radius", "320 Radius")
 DEFAULT_DIAMETER = 190
 DEFAULT_HEIGHT = 140
-DEFAULT_HEATER_CEILING = 200
 CONTROL_LABELS = {
     "pause": "Pause", "resume": "Resume", "cold_pause": "Cold pause", "stop": "Stop print",
     "resume_cold_pause": "Resume from cold pause", "resume_filament": "Resume after filament change",
@@ -24,6 +23,10 @@ CONTROL_LABELS = {
     "console": "Send allowlisted diagnostic G-code", "delete": "Delete a stored STL",
     "estimate_seconds": "Display verified time estimates in seconds",
 }
+STATION_CONTROL_LABELS = {key: CONTROL_LABELS[key] for key in (
+    "pause", "resume", "cold_pause", "stop", "resume_cold_pause", "filament", "resume_filament",
+    "estimate_seconds",
+)}
 LEGACY_GROUPS = {
     "heat": {"set_temperature", "heater_off"},
     "motion": {"home", "z_up"},
@@ -33,7 +36,6 @@ VERIFICATION = {
     "idle": "I verified this unit's identity and observed it idle with a clear plate.",
     "dimensions": "I measured the printable diameter and height and confirmed the limits above.",
     "native_print": "I reviewed the selected profiles and verified their native printing under supervision.",
-    "heater_limit": "I physically verified the selected extruder temperature ceiling.",
     "controls": "I supervised a check of each selected control and confirmed its behavior.",
     "completion": "I observed this completion status after a supervised native print.",
 }

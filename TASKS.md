@@ -24,4 +24,6 @@
 - [x] Compare both captured browser clients. Add firmware adapters, guarded legacy status refresh, separate thermal timestamps, camera fallback and supervised control routing.
 - [x] Add transactional maintenance-only queue deletion with offscreen and SQLite regression coverage.
 - [x] Add and test a maintenance shortcut to the registered printer’s native web controls.
+- [x] Add Maintenance password setup and master login, move Change Filament to the printer page, and test manual queue reconciliation and deletion.
+- [ ] Install 0.4.2 through Check for Updates on eShopStudentHost and verify password setup and the printer web shortcut.
 - [ ] On eShopStudentHost, use the 0.4.0 Polar4 checklist to verify repeated idle reconnect snapshots, camera and profiles, native job progression and controller target evidence.

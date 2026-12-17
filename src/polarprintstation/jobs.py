@@ -5,6 +5,9 @@ from time import monotonic
 
 from .printers import validate_action
 from .protocol import ACTIVE, stl_name
+from .storage import OCCUPIED, TERMINAL
+
+START_CONFIRMATION_SECONDS = 22
 
 
 class Dispatch:
@@ -15,6 +18,7 @@ class Dispatch:
         self.notify = notify
         self.changed = changed
         self.waiting = {}
+        self.pending_starts = {}
 
     def candidates(self, job):
         return [key for key, reasons in self.start_options(job).items() if not reasons]
@@ -35,6 +39,8 @@ class Dispatch:
         occupied = self.store.occupied(key)
         if occupied:
             reasons.append(f"Printer is reserved by {occupied.filename!r} ({occupied.state})")
+        elif key in self.pending_starts:
+            reasons.append("Waiting for printer status after an earlier start request")
         if job.local_path:
             profile = view.commissioning
             if profile and not (profile.diameter and profile.height):
@@ -66,18 +72,26 @@ class Dispatch:
             self._start(job)
 
     def _upload_finished(self, job, revision, error):
+        current = self.store.job(job.id)
+        if not current or current.state != "Uploading":
+            return
         if error:
             self._finish(job.id, "Uploading", "Failed", f"Upload could not be verified. {error}")
             return
         self.waiting[job.id] = (monotonic() + 15, revision)
 
     def _start(self, job):
-        self.waiting[job.id] = (monotonic() + 22, None)
+        self.waiting[job.id] = (monotonic() + START_CONFIRMATION_SECONDS, None)
+        self.pending_starts[job.assigned] = job.id, float("inf")
         self.issue(job.assigned, "start", (job.filename, job.profile), False,
-                   lambda error: self._start_finished(job.id, error))
+                   lambda error: self._start_finished(job, error))
         self.notify(f"Start requested for {job.filename}. Waiting for printer telemetry.")
 
-    def _start_finished(self, job_id, error):
+    def _start_finished(self, job, error):
+        key, job_id = job.assigned, job.id
+        pending = self.pending_starts.get(key)
+        if pending and pending[0] == job_id:
+            self.pending_starts[key] = job_id, monotonic() + START_CONFIRMATION_SECONDS
         if error:
             job = self.store.job(job_id)
             if job and job.state in {"Starting", "Printing"}:
@@ -102,16 +116,31 @@ class Dispatch:
             self.notify(str(error))
 
     def _finish(self, job_id, before, after, message):
-        self.waiting.pop(job_id, None)
         if self.store.transition(job_id, before, after, message):
+            self.waiting.pop(job_id, None)
             self.notify(message)
             self.changed()
+            return True
+        return False
+
+    def delete(self, job_ids, *, maintenance=False, finished_only=False):
+        job_ids = tuple(job_ids)
+        count = self.store.delete_jobs(job_ids, maintenance=maintenance, finished_only=finished_only)
+        for job_id in job_ids:
+            self.waiting.pop(job_id, None)
+        return count
 
     def observe(self, view):
-        job = self.store.occupied(view.printer.id)
+        key = view.printer.id
+        now = monotonic()
+        fresh = view.fresh() and bool(view.serial) and not view.identity_conflict
+        pending = self.pending_starts.get(key)
+        # A history edit must not let an unconfirmed start race a second print.
+        if pending and fresh and view.status_at > pending[1] - START_CONFIRMATION_SECONDS and now >= pending[1]:
+            self.pending_starts.pop(key)
+        job = self.store.occupied(key)
         if not job or job.state == "Needs review":
             return
-        now = monotonic()
         deadline, revision = self.waiting.get(job.id, (float("inf"), None))
         state = view.state
         if job.state == "Uploading":
@@ -129,12 +158,12 @@ class Dispatch:
             return
         telemetry = view.telemetry
         same_file = telemetry and telemetry.file == job.filename
-        fresh = view.fresh() and bool(view.serial) and not view.identity_conflict
         estimate_known = view.simulated or (view.commissioning and "estimate_seconds" in view.commissioning.settings)
         estimate = telemetry.estimate if telemetry and estimate_known else None
         if fresh and same_file and state in ACTIVE:
             if job.state == "Starting":
-                self._finish(job.id, "Starting", "Printing", f"Printer reported {state.lower()} for {job.filename}")
+                if self._finish(job.id, "Starting", "Printing", f"Printer reported {state.lower()} for {job.filename}"):
+                    self.pending_starts.pop(key, None)
                 self.store.estimates(job.id, estimate or None, telemetry.filament or None)
                 self.changed()
             elif job.state == "Printing" and (estimate or telemetry.filament):
@@ -145,7 +174,8 @@ class Dispatch:
             if job.state != "Stop requested":
                 return
         if fresh and state == "Completed" and same_file and job.state in {"Starting", "Printing"}:
-            self._finish(job.id, job.state, "Completed", "Printer reported completion. Clear the plate before the next job.")
+            if self._finish(job.id, job.state, "Completed", "Printer reported completion. Clear the plate before the next job."):
+                self.pending_starts.pop(key, None)
         elif fresh and state == "Ready" and job.state == "Stop requested":
             self._finish(job.id, job.state, "Canceled", "Printer reported ready after the operator requested stop")
         elif (not fresh or state in {"Fault", "Controller not ready"}
@@ -155,14 +185,28 @@ class Dispatch:
                 or now >= deadline):
             self._finish(job.id, job.state, "Needs review", "Inspect the printer and reconcile the job before starting again")
 
-    def reconcile(self, job, result):
+    def matches_active_print(self, job):
+        view = self.snapshots.get(job.assigned)
+        return bool(view and view.fresh() and view.serial and not view.identity_conflict
+                    and view.state in ACTIVE and view.telemetry.file == job.filename)
+
+    def reconcile(self, job, result, *, maintenance=False):
+        if maintenance and result in TERMINAL:
+            if not self._finish(job.id, job.state, result, f"Operator marked this job {result.lower()} in Maintenance"):
+                raise RuntimeError("The job changed. Select it again before reconciling.")
+            return
+        if job.state != "Needs review" and not (maintenance and job.state in OCCUPIED and result == "Printing"):
+            raise RuntimeError("Select a job that needs review, or enter Maintenance mode to mark a queue outcome.")
         view = self.snapshots.get(job.assigned)
         if not view or not view.fresh() or not view.serial or view.identity_conflict:
             raise RuntimeError("Wait for current telemetry and verified identity from the assigned printer")
         if result == "Printing":
-            if view.state not in ACTIVE or view.telemetry.file != job.filename:
+            if not self.matches_active_print(job):
                 raise RuntimeError("The current active print must match the job's file")
         elif (result not in {"Completed", "Canceled", "Failed"} or view.state not in {"Ready", "Completed"}
               or view.telemetry.file is None):
             raise RuntimeError("Wait until the printer reports ready or completed with an explicit active-file field")
-        self._finish(job.id, "Needs review", result, f"Operator reconciled this job as {result.lower()}")
+        if not self._finish(job.id, job.state, result, f"Operator reconciled this job as {result.lower()}"):
+            raise RuntimeError("The job changed. Select it again before reconciling.")
+        if result == "Printing":
+            self.pending_starts.pop(job.assigned, None)

@@ -23,6 +23,8 @@ The browser shows Pause for code 3, Resume for 4, Resume from Cold Pause for 9 a
 
 The operator verified two distinct idle signatures on firmware 17.10.11. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. Both report `file: null`, repeatedly emit `enablePrintFileUI`, and can print through the native interface. Blank progress requires its own commissioned signature and explicit print enable on the current connection. Code 0 alone conveys no ready state.
 
+As of 0.4.2 the station uses **Open printer web controls** for heater, homing, calibration and other manual adjustments. The tables document the original clients' wire protocol. Commissioned print controls, including **Change Filament** in Maintenance, remain available on the printer page.
+
 ## Firmware 1.4.01
 
 The user-supplied `polar4-research.zip` has SHA-256 `8C5F1E603F7AEF858FB10AAA9245E2E18508609E995DBFC934E4519546D5C3E6`. It contains `polar4.html` and the Socket.IO bundle from Polar4. Both bundles declare Engine.IO revision 3 and Socket.IO revision 4. The station selects the adapter from the whitespace-trimmed firmware version after matching identity. Other versions allow read-only diagnostics.

@@ -18,24 +18,25 @@ from uuid import uuid4
 from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, QLockFile, QSize, Qt, QTimer, QUrl, QObject, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QImageReader
 from PyQt5.QtWidgets import (
-    QApplication, QAbstractItemView, QDialog, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QMainWindow, QMessageBox,
+    QApplication, QAbstractItemView, QDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QScrollArea, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
 )
 
 from .cameras import Camera
 from .build_info import build_info
 from .commission_dialog import CommissionDialog
-from .commissioning import (commissioning_identity, read_commissioning, verified_commissioning,
+from .commissioning import (STATION_CONTROL_LABELS, commissioning_identity, read_commissioning, verified_commissioning,
                             write_commissioning)
 from .jobs import Dispatch
 from .maintenance_check import BUSY_JOBS
+from .maintenance_password import PASSWORD_FLAG, accepts_password, encode_password
 from .mesh import read_mesh, staged_name, write_stl
 from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
 from .protocol import ACTIVE
 from .simulator import SCENARIOS, Simulator
-from .storage import DELETABLE, Store, TERMINAL, make_printers, printer_address
+from .storage import OCCUPIED, Store, TERMINAL, make_printers, printer_address
 from .station_lock import station_lock
 from .transport import NativeTransport, retrieve_onboard_profiles
 from .updates import UpdateContext, check_update
@@ -151,6 +152,9 @@ class Window(QMainWindow):
         navigation.addStretch()
         self.mode = button("Enter maintenance", self._toggle_mode)
         navigation.addWidget(self.mode)
+        self.change_password = button("Change password", self._change_password)
+        self.change_password.hide()
+        navigation.addWidget(self.change_password)
         self.update_check = button("Check for Updates", self._check_for_updates)
         self.update_check.hide()
         navigation.addWidget(self.update_check)
@@ -314,6 +318,15 @@ class Window(QMainWindow):
         future.add_done_callback(lambda value: self._relay_future(value, done))
 
     def issue(self, key, action, data=None, maintenance=False, result=None):
+        if (action not in {"start", "stop", "pause", "resume", "cold_pause", "filament", "upload",
+                           "refresh", "identify", "refresh_status", "scenario", "demo_clear"}
+                or action in {"filament", "refresh_status"} and not (maintenance and self.maintenance)):
+            error = RuntimeError("This operation is unavailable in the station.")
+            if result:
+                result(error)
+            else:
+                self.notice(str(error))
+            return
         worker = self.workers.get(key)
         if worker is None:
             if result:
@@ -516,9 +529,13 @@ class Window(QMainWindow):
         present = view.online and bool(view.serial) and not view.identity_conflict
         stored_allowed = self.maintenance or self.demo
         available = {"refresh": view.online, "upload": present and stored_allowed and view.state == "Ready",
-                     "queue": present and stored_allowed and view.adapter.supported, "maintenance": self.maintenance,
+                     "queue": present and stored_allowed and view.adapter.supported,
                      "commission": not view.commissioning or not view.commissioning.profiles,
                      "web_control": self.maintenance and not self.demo}
+        self.detail.controls["filament"].setVisible(self.maintenance)
+        available["filament"] = self.maintenance and self._can(view, "filament", maintenance=True)
+        self.detail.controls["filament"].setToolTip(
+            "Requires an active print and an approved filament change on a verified printer.")
         status_refresh = self.maintenance and view.adapter.reconnect_status
         self.detail.controls["refresh_status"].setVisible(status_refresh)
         blocker = self._status_refresh_blocker(view.printer.id) if status_refresh else ""
@@ -529,12 +546,22 @@ class Window(QMainWindow):
         self.detail.render(view, *self._feed(view), available)
 
     def _toggle_mode(self):
-        if not self.maintenance and not self.demo and QMessageBox.question(
-                self, "Enter maintenance", "Are you the shop operator for this session?") != QMessageBox.Yes:
-            return
+        if not self.maintenance:
+            record = self.store.get_flag(PASSWORD_FLAG)
+            if record is None:
+                if not self._set_password("Set up Maintenance password"):
+                    return
+            else:
+                password, ok = QInputDialog.getText(self, "Enter maintenance", "Password", QLineEdit.Password)
+                if not ok:
+                    return
+                if not accepts_password(password, record):
+                    QMessageBox.warning(self, "Enter maintenance", "Incorrect Maintenance password.")
+                    return
         self.maintenance = not self.maintenance
         self.mode.setText("Return to student mode" if self.maintenance else "Enter maintenance")
         self.manage.setVisible(self.maintenance)
+        self.change_password.setVisible(self.maintenance)
         self.update_check.setVisible(self.maintenance and self.updates is not None)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection if self.maintenance
                                     else QAbstractItemView.SingleSelection)
@@ -543,6 +570,30 @@ class Window(QMainWindow):
         self._queue_control_states()
         self.notice("Maintenance mode active" if self.maintenance else "Student mode active")
         self._render_detail()
+
+    def _set_password(self, title):
+        password, ok = QInputDialog.getText(self, title, "New password", QLineEdit.Password)
+        if not ok:
+            return False
+        if not password.strip():
+            QMessageBox.warning(self, title, "Enter a nonempty password.")
+            return False
+        confirmation, ok = QInputDialog.getText(self, title, "Confirm new password", QLineEdit.Password)
+        if not ok:
+            return False
+        if password != confirmation:
+            QMessageBox.warning(self, title, "The passwords do not match.")
+            return False
+        try:
+            self.store.set_flag(PASSWORD_FLAG, encode_password(password))
+        except DatabaseError as error:
+            QMessageBox.warning(self, title, f"Could not save the password. {error}")
+            return False
+        return True
+
+    def _change_password(self):
+        if self.maintenance and self._set_password("Change Maintenance password"):
+            self.notice("Maintenance password changed.")
 
     def _saved_commissioning(self, view):
         if view is None:
@@ -605,7 +656,10 @@ class Window(QMainWindow):
         worker_view = self.workers[key].snapshot
         if commissioning_identity(worker_view) != identity or self._serial_conflict(key, view.serial):
             raise RuntimeError("Printer identity or connection changed. Refresh and verify it again.")
-        record = verified_commissioning(worker_view, identity, available, self._saved_commissioning(view), draft, checked)
+        saved = self._saved_commissioning(view)
+        record = verified_commissioning(worker_view, identity, available, saved, draft, checked)
+        if saved:
+            record["controls"] = sorted(set(record["controls"]) | (saved.settings - STATION_CONTROL_LABELS.keys()))
         new = write_commissioning(self.commissioning_path, record)
         self.profile_records[(new.serial.casefold(), new.firmware)] = new
         self.views[key] = replace(view, commissioning=new)
@@ -718,8 +772,12 @@ class Window(QMainWindow):
                 self.notice(f"Could not open the browser for {view.printer.name}.")
         elif action == "refresh_status":
             self._request_status_refresh(key)
-        elif action == "maintenance":
-            self._service(key, name)
+        elif action == "filament":
+            if self.maintenance and self._can(view, action, maintenance=True):
+                if QMessageBox.question(self, "Change Filament",
+                        f"Request a filament change on {view.printer.name}?",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                    self.issue(key, action, maintenance=True)
         elif action == "upload" and (self.maintenance or self.demo):
             chosen, _ = QFileDialog.getOpenFileName(self, "Upload an STL", "", "STL (*.stl *.STL)")
             if chosen:
@@ -786,59 +844,6 @@ class Window(QMainWindow):
         else:
             self.notice("The printer connection changed. Check its status before retrying.")
 
-    def _service(self, key, filename):
-        if not self.maintenance:
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Printer service")
-        form = QFormLayout(dialog)
-        view = self.views[key]
-        info = label(("Commissioned · " + view.printer.name if view.commissioning
-                      else "Read-only until this serial and firmware are commissioned"), "subtle")
-        form.addRow(info)
-        commands = (
-            ("Heater off", "heater_off", None), ("Home and center", "home", None),
-            ("Raise Z", "z_up", None), ("Calibration wizard", "wizard", None),
-            ("Calibrate Z", "zcal", None), ("Calibrate X", "xcal", None),
-            ("Calibrate Y", "ycal", None), ("Read offsets", "offsets", None),
-            ("Reload saved settings (M501)", "reload_offsets", None),
-            ("Change filament", "filament", None), ("Toggle printer camera", "camera", None),
-            ("Delete selected STL", "delete", filename),
-        )
-        def request(text, action, payload):
-            if not self.maintenance:
-                return
-            if QMessageBox.question(dialog, "Confirm service request", f"{text} on {view.printer.name}?") == QMessageBox.Yes:
-                self.issue(key, action, payload, True)
-                dialog.accept()
-        for title, action, payload in commands:
-            supported = action in view.adapter.controls
-            if action == "reload_offsets" and not supported:
-                continue
-            if not supported:
-                title += " (unsupported)"
-            widget = button(title, lambda checked=False, t=title, a=action, p=payload: request(t, a, p))
-            widget.setEnabled(self._can(view, action, payload, maintenance=True))
-            form.addRow(widget)
-        def heat():
-            limit = int(view.commissioning.max_temperature) if view.commissioning and view.commissioning.max_temperature else 0
-            value, ok = QInputDialog.getInt(dialog, "Set extruder temperature", "Target (°C)", min(195, limit), 0, limit)
-            if ok:
-                request(f"Set extruder to {value} °C", "heat", value)
-        heater = button("Set extruder temperature", heat)
-        heater.setEnabled(self._can(view, "heat", 1, maintenance=True))
-        form.addRow(heater)
-        def console():
-            value, ok = QInputDialog.getItem(dialog, "Diagnostic G-code", "Command",
-                                              ("M105", "M114", "M115", "M119", "M503"), 0, False)
-            if ok:
-                request(f"Send {value}", "console", value)
-        diagnostic = button("Diagnostic G-code console", console)
-        diagnostic.setEnabled(self._can(view, "console", "M105", maintenance=True))
-        form.addRow(diagnostic)
-        form.addRow(button("Close", dialog.accept))
-        dialog.exec_()
-
     def _scenario(self):
         if not self.demo or self.current not in self.views:
             return
@@ -872,11 +877,7 @@ class Window(QMainWindow):
         for button in (self.delete_selected, self.delete_finished):
             button.setVisible(self.maintenance)
         if self.maintenance:
-            selected = [self.store.job(key) for key in self._selected_job_ids()]
-            can_delete = bool(selected) and all(job and job.state in DELETABLE for job in selected)
-            self.delete_selected.setEnabled(can_delete)
-            self.delete_selected.setToolTip("Reconcile unresolved jobs and finish active jobs before deletion."
-                                            if any(job and job.state not in DELETABLE for job in selected) else "")
+            self.delete_selected.setEnabled(bool(self._selected_job_ids()))
             self.delete_finished.setEnabled(any(job.state in TERMINAL for job in self.store.jobs()))
         job = self._selected_job()
         pending = bool(job and job.state == "Queued")
@@ -903,8 +904,8 @@ class Window(QMainWindow):
             not self.views[key].commissioning or job.profile not in self.views[key].commissioning.profiles
             or job.local_path and not (self.views[key].commissioning.diameter and self.views[key].commissioning.height)
             for key in options)))
-        self.queue_buttons["Retry"].setEnabled(bool(job and job.state in {"Failed", "Canceled"}))
-        self.queue_buttons["Reconcile"].setEnabled(bool(job and job.state == "Needs review"))
+        self.queue_buttons["Retry"].setEnabled(bool(job and (self.maintenance or job.state in {"Failed", "Canceled"})))
+        self.queue_buttons["Reconcile"].setEnabled(bool(job and (self.maintenance or job.state == "Needs review")))
 
     def _commission_queue_printer(self):
         job = self._selected_job()
@@ -938,18 +939,15 @@ class Window(QMainWindow):
             ids = tuple(job.id for job in self.store.jobs() if job.state in TERMINAL)
         else:
             ids = self._selected_job_ids()
-            if any(not (job := self.store.job(key)) or job.state not in DELETABLE for key in ids):
-                self.notice("Finish active jobs and reconcile unresolved jobs before deletion.")
-                return
         if not ids:
             return
         prompt = (f"Permanently delete {len(ids)} job record(s) from the queue and history?\n\n"
-                  "The files on this station and on the printers will be kept.")
+                  "Any physical print will continue. The files on this station and on the printers will be kept.")
         if QMessageBox.question(self, "Delete job records", prompt,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
-            count = self.store.delete_jobs(ids, maintenance=self.maintenance, finished_only=finished)
+            count = self.dispatch.delete(ids, maintenance=self.maintenance, finished_only=finished)
         except (DatabaseError, PermissionError, ValueError) as error:
             self.notice(str(error))
         else:
@@ -959,7 +957,7 @@ class Window(QMainWindow):
 
     def _retry(self):
         job = self._selected_job()
-        if not job or job.state not in {"Failed", "Canceled"}:
+        if not job or not (self.maintenance or job.state in {"Failed", "Canceled"}):
             return
         if QMessageBox.question(self, "Queue retry", f"Create a new queue entry for {job.filename}?") != QMessageBox.Yes:
             return
@@ -980,15 +978,22 @@ class Window(QMainWindow):
 
     def _reconcile(self):
         job = self._selected_job()
-        if not job or job.state != "Needs review":
+        if not job or not (self.maintenance or job.state == "Needs review"):
             return
+        outcomes = TERMINAL
+        note = "Inspect the physical printer and choose the observed outcome."
+        if self.maintenance:
+            note = f"Record an outcome for {job.filename}. Any physical print will continue."
+        if not self.maintenance or job.state in OCCUPIED and self.dispatch.matches_active_print(job):
+            outcomes += ("Printing",)
         result, ok = QInputDialog.getItem(self, "Reconcile print",
-            "Inspect the physical printer and choose the observed outcome.", TERMINAL + ("Printing",), 0, False)
+                                           note, outcomes, 0, False)
         if ok:
             try:
-                self.dispatch.reconcile(job, result)
-            except RuntimeError as error:
+                self.dispatch.reconcile(job, result, maintenance=self.maintenance)
+            except (DatabaseError, RuntimeError) as error:
                 self.notice(str(error))
+            self._render()
 
     def _start_job(self):
         job = self._selected_job()
@@ -1075,7 +1080,7 @@ class Window(QMainWindow):
     def _update_blocker(self):
         if self.activity:
             return "Wait for the current background operation to finish."
-        if any(job.state in BUSY_JOBS for job in self.store.jobs()) or any(
+        if self.dispatch.pending_starts or any(job.state in BUSY_JOBS for job in self.store.jobs()) or any(
                 view.fresh() and view.telemetry.state() in ACTIVE for view in self.views.values()):
             return "Finish active prints before updating."
         return ""

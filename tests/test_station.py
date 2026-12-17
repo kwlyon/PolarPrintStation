@@ -125,27 +125,58 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.views["p"].files, ("test.stl",))
         self.assertEqual(self.sent, [])
 
-    def test_bulk_removal_rolls_back_if_a_selected_job_became_occupied(self):
+    def test_bulk_removal_rolls_back_if_a_row_disappears_and_accepts_active_jobs(self):
         finished = self.store.add_job("finished.stl", None, "p", "200 Center")
         current = self.store.add_job("current.stl", None, "p", "200 Center")
         self.store.transition(finished.id, "Queued", "Canceled")
         other = Store(self.temp / "test.sqlite3")
         try:
             other.reserve(current.id, "p")
-            before = "Starting"
-            for occupied in ("Uploading", "Printing", "Stop requested", "Needs review"):
-                with self.subTest(occupied=occupied):
-                    self.assertTrue(other.transition(current.id, before, occupied))
-                    with self.assertRaisesRegex(ValueError, "No jobs were deleted"):
-                        self.store.delete_jobs([finished.id, current.id], maintenance=True)
-                    self.assertEqual(other.job(finished.id).state, "Canceled")
-                    self.assertEqual(self.store.occupied("p").state, occupied)
-                    before = occupied
-            self.dispatch.reconcile(self.store.job(current.id), "Failed")
+            with self.assertRaisesRegex(ValueError, "No jobs were deleted"):
+                self.store.delete_jobs([finished.id, current.id], maintenance=True, finished_only=True)
+            self.assertEqual(other.job(finished.id).state, "Canceled")
+            other.transition(current.id, "Starting", "Printing")
+            with self.assertRaisesRegex(ValueError, "No jobs were deleted"):
+                self.store.delete_jobs([finished.id, current.id, "missing"], maintenance=True)
+            self.assertEqual(other.job(finished.id).state, "Canceled")
+            self.assertEqual(other.occupied("p").state, "Printing")
+            self.assertEqual(self.dispatch.delete([finished.id, current.id], maintenance=True), 2)
             self.assertIsNone(other.occupied("p"))
-            self.assertEqual(self.store.delete_jobs([finished.id, current.id], maintenance=True, finished_only=True), 2)
+            self.assertEqual(self.sent, [])
         finally:
             other.close()
+
+    def test_deleting_upload_cannot_trigger_start(self):
+        path = self.temp / "upload.stl"
+        path.write_bytes(b"staged file")
+        job = self.store.add_job(path.name, path, "p", "200 Center")
+        self.dispatch.begin(job, "p")
+        self.assertEqual(self.sent[0][1], "upload")
+        self.assertEqual(self.dispatch.delete([job.id], maintenance=True), 1)
+        self.sent[0][-1](None)
+        self.dispatch.observe(replace(self.views["p"], files_revision=1, files=(path.name,)))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.dispatch.waiting, {})
+        self.assertTrue(path.exists())
+
+    def test_deleting_start_holds_off_new_dispatch_until_fresh_status(self):
+        from unittest.mock import patch
+
+        first = self.store.add_job("test.stl", None, "p", "200 Center")
+        second = self.store.add_job("test.stl", None, "p", "200 Center")
+        self.dispatch.begin(first, "p")
+        self.dispatch.delete([first.id], maintenance=True)
+        self.assertIsNone(self.store.occupied("p"))
+        self.assertEqual(self.dispatch.candidates(second), [])
+        self.sent[0][-1](None)
+        deadline = self.dispatch.pending_starts["p"][1]
+        with patch("polarprintstation.jobs.monotonic", return_value=deadline + 1):
+            self.dispatch.observe(replace(self.views["p"], online=False))
+            self.assertEqual(self.dispatch.candidates(second), [])
+            refreshed = replace(self.views["p"], status_at=deadline)
+            self.views["p"] = refreshed
+            self.dispatch.observe(refreshed)
+        self.assertEqual(self.dispatch.candidates(second), ["p"])
 
     def test_only_one_start_and_recovery_never_requests_start(self):
         first = self.store.add_job("test.stl", None, "p", "200 Center")
@@ -298,7 +329,10 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(self.dispatch.candidates(job), ["p"])
                 self.dispatch.begin(job, "p")
                 self.assertEqual(self.sent[-1][1:3], ("start", ("test.stl", "200 Center")))
-                self.store.transition(job.id, "Starting", "Canceled")
+                worker._event("statusUpdate", {"status": 3, "progress": "Printing", "file": "test.stl"})
+                self.dispatch.observe(worker.snapshot)
+                self.assertEqual(self.store.job(job.id).state, "Printing")
+                self.store.transition(job.id, "Printing", "Completed")
 
     def test_blank_readiness_clears_on_reconnect_and_rejects_ambiguous_telemetry(self):
         from unittest.mock import Mock

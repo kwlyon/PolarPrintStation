@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import sqlite3
@@ -20,6 +21,7 @@ from polarprintstation.station_lock import marker_path, station_lock
 from polarprintstation.updates import GUI_PROMPT
 
 MOUNT = Path("/data")
+CHANNEL = "pi-arm64"
 DATABASES = tuple(Path(profile) / "station.sqlite3" for profile in ("live", "demo"))
 gui_prompts = False
 
@@ -231,29 +233,61 @@ def require_clean():
         raise RuntimeError("The checkout has tracked changes. Commit or stash them first.")
 
 
+def require_pi_platform():
+    os_release = platform.freedesktop_os_release()
+    if (platform.machine() != "aarch64" or os_release.get("VERSION_CODENAME") != "trixie"
+            or os_release.get("ID") not in {"debian", "raspbian"}
+            or command("dpkg", "--print-architecture", capture_output=True, text=True).stdout.strip() != "arm64"):
+        raise RuntimeError("This channel requires 64-bit Raspberry Pi OS or Debian 13 (Trixie) on ARM64.")
+
+
+def require_pi_channel():
+    if (git("symbolic-ref", "--short", "HEAD") != CHANNEL
+            or git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") != f"origin/{CHANNEL}"
+            or git("config", "--get", f"branch.{CHANNEL}.remote") != "origin"
+            or git("config", "--get", f"branch.{CHANNEL}.merge") != f"refs/heads/{CHANNEL}"):
+        raise RuntimeError(f"The Pi installation must track origin/{CHANNEL}.")
+
+
+def require_pi_storage():
+    if MOUNT.resolve() != MOUNT or not MOUNT.is_dir():
+        raise RuntimeError("Set up /data with the Pi installer first.")
+    if subprocess.run(["mountpoint", "-q", "--", MOUNT], timeout=5).returncode == 0:
+        return
+    result = subprocess.run(["findmnt", "--fstab", "--mountpoint", MOUNT, "--noheadings"],
+                            capture_output=True, text=True, timeout=5)
+    if result.returncode != 1 or result.stderr:
+        raise RuntimeError("The /data mount is configured or could not be checked. Mount it before continuing.")
+    backing = command("findmnt", "--target", MOUNT, "--noheadings", "--raw", "--output", "TARGET",
+                      capture_output=True, text=True, timeout=5)
+    if backing.stdout.strip() != "/":
+        raise RuntimeError("/data must be on the root filesystem or mounted directly.")
+
+
 def choose_revision(local):
     require_clean()
-    branch = git("symbolic-ref", "--short", "HEAD")
+    require_pi_channel()
     head = git("rev-parse", "HEAD")
-    remote = subprocess.run(["git", "-C", PROJECT, "config", "--get", f"branch.{branch}.remote"],
-                            capture_output=True, text=True, timeout=8)
-    if local or remote.returncode != 0:
+    if local:
         print("Using the committed local checkout.", flush=True)
-        return head, head
-    command("git", "-C", PROJECT, "fetch", "--", remote.stdout.strip(), timeout=120)
-    target = git("rev-parse", "--verify", "@{upstream}^{commit}")
+        target = head
+    else:
+        command("git", "-C", PROJECT, "fetch", "--", "origin", timeout=120)
+        target = git("rev-parse", "--verify", f"refs/remotes/origin/{CHANNEL}^{{commit}}")
     if target != head:
         try:
             git("merge-base", "--is-ancestor", head, target)
         except subprocess.CalledProcessError as error:
             raise RuntimeError("The upstream is behind or has diverged. Resolve the branch manually first.") from error
+    git("cat-file", "-e", f"{target}:scripts/install-raspberry-pi.sh")
     return head, target
 
 
 def build_release(release, revision, wheelhouse, backup):
     release.mkdir(mode=0o700)
     runtime = release / "venv"
-    command(sys.executable, "-m", "venv", runtime, timeout=180)
+    # Trixie's ARM64 system PyQt5 provides the exact binding pinned by the application.
+    command(sys.executable, "-m", "venv", "--system-site-packages", runtime, timeout=180)
     python = runtime / "bin/python"
     with tempfile.TemporaryDirectory(prefix="build-", dir=release) as directory:
         source = Path(directory)
@@ -349,11 +383,14 @@ def launchers(data, link):
     applications = home / "applications"
     applications.mkdir(parents=True, exist_ok=True)
     live = applications / "org.polarprintstation.desktop"
-    if not live.exists():
-        template = (PROJECT / "scripts/org.polarprintstation.desktop").read_text(encoding="utf-8")
-        args = " ".join(map(desktop_arg, (link / "bin/polarprintstation", "--data-dir", data)))
-        with live.open("x", encoding="utf-8") as desktop:
-            desktop.write(template.replace('"@LAUNCHER@"', args))
+    autostart = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "autostart"
+    autostart.mkdir(parents=True, exist_ok=True)
+    template = (PROJECT / "scripts/org.polarprintstation.desktop").read_text(encoding="utf-8")
+    args = " ".join(map(desktop_arg, (link / "bin/polarprintstation", "--data-dir", data)))
+    for entry in (live, autostart / live.name):
+        if not entry.exists():
+            with entry.open("x", encoding="utf-8") as desktop:
+                desktop.write(template.replace('"@LAUNCHER@"', args))
     update = applications / "org.polarprintstation.update.desktop"
     if not update.exists():
         template = (PROJECT / "scripts/org.polarprintstation.update.desktop").read_text(encoding="utf-8")
@@ -364,9 +401,10 @@ def launchers(data, link):
 
 
 def run(args):
+    require_pi_platform()
+    require_pi_channel()
+    require_pi_storage()
     data = args.data_dir.resolve()
-    if subprocess.run(["mountpoint", "-q", "--", MOUNT], timeout=5).returncode:
-        raise RuntimeError(f"{MOUNT} is not mounted. Mount the station disk before continuing.")
     if (not PROJECT.is_relative_to(MOUNT) or not data.is_relative_to(MOUNT)
             or data == MOUNT or data.is_relative_to(PROJECT) or PROJECT.is_relative_to(data)):
         raise RuntimeError("The checkout and data directory must be separate paths beneath /data.")

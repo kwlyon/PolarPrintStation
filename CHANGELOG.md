@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+
+- Accept both status-0 idle variants for a printer commissioned with either blank progress or `Idle`. This fixes Polar3's queue error without editing its commissioning record.
+- Add **Print Anyway** in Maintenance for an unfamiliar idle label. The override applies to one job with fresh status, an explicitly empty active model, native permission and an operator's clear-plate confirmation.
+
 ## 0.4.3
 
 - **Confirm plate & start** stays clickable and explains what needs attention when a job cannot start.

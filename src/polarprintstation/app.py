@@ -229,7 +229,9 @@ class Window(QMainWindow):
         removal = QHBoxLayout()
         self.delete_selected = button("Delete Permanently", self._delete_queue_jobs, "stop")
         self.delete_finished = button("Clear Finished Jobs", lambda: self._delete_queue_jobs(finished=True))
-        for control in (self.delete_selected, self.delete_finished):
+        self.force_start = button("Print Anyway", lambda: self._start_job(force=True))
+        self.force_start.setToolTip("Use only when the printer reports an unrecognized idle label and the build plate is clear.")
+        for control in (self.delete_selected, self.delete_finished, self.force_start):
             control.hide()
             removal.addWidget(control)
         removal.addStretch()
@@ -319,8 +321,10 @@ class Window(QMainWindow):
 
     def issue(self, key, action, data=None, maintenance=False, result=None):
         if (action not in {"start", "stop", "pause", "resume", "cold_pause", "filament", "upload",
-                           "refresh", "identify", "refresh_status", "scenario", "demo_clear"}
-                or action in {"filament", "refresh_status"} and not (maintenance and self.maintenance)):
+                           "refresh", "identify", "refresh_status", "scenario", "demo_clear",
+                           "force_upload", "force_start"}
+                or action in {"filament", "refresh_status", "force_upload", "force_start"}
+                and not (maintenance and self.maintenance)):
             error = RuntimeError("This operation is unavailable in the station.")
             if result:
                 result(error)
@@ -332,13 +336,14 @@ class Window(QMainWindow):
             if result:
                 result(RuntimeError("Printer no longer configured"))
             return
-        explicit_upload = action == "upload"
+        explicit_upload = action in {"upload", "force_upload"}
         if explicit_upload:
-            path, progress = data
+            payload, override = data if action == "force_upload" else (data, None)
+            path, progress = payload
             def emit_progress(percent):
                 self.bridge.upload.emit(percent)
                 progress(percent)
-            data = path, emit_progress
+            data = ((path, emit_progress), override) if action == "force_upload" else (path, emit_progress)
         future = worker.submit(action, data, maintenance)
         def done(value):
             if explicit_upload:
@@ -879,13 +884,14 @@ class Window(QMainWindow):
     def _queue_control_states(self, *args):
         if self.stack.currentIndex() != 2:
             return
-        for button in (self.delete_selected, self.delete_finished):
+        for button in (self.delete_selected, self.delete_finished, self.force_start):
             button.setVisible(self.maintenance)
         if self.maintenance:
             self.delete_selected.setEnabled(bool(self._selected_job_ids()))
             self.delete_finished.setEnabled(any(job.state in FINISHED for job in self.store.jobs()))
         job = self._selected_job()
         pending = bool(job and job.state == "Queued")
+        self.force_start.setEnabled(bool(self.maintenance and pending and self.dispatch.override_options(job)))
         for title in ("Move up", "Move down", "Cancel pending"):
             self.queue_buttons[title].setEnabled(pending)
         options = self.dispatch.start_options(job) if pending else {}
@@ -999,9 +1005,13 @@ class Window(QMainWindow):
                 self.notice(str(error))
             self._render()
 
-    def _start_job(self):
+    def _start_job(self, *, force=False):
+        if force and not self.maintenance:
+            return
         job = self._selected_job()
-        candidates = self.dispatch.candidates(job) if job and job.state == "Queued" else []
+        pending = job and job.state == "Queued"
+        overrides = self.dispatch.override_options(job) if force and pending else {}
+        candidates = self.dispatch.candidates(job) if pending and not force else list(overrides)
         if not candidates:
             self._queue_control_states()
             QMessageBox.information(self, "Print queue", self.start_reasons.toPlainText())
@@ -1021,11 +1031,16 @@ class Window(QMainWindow):
                         continue
                     return key
                 raise ValueError("Model exceeds the build volume of the ready printers with that approved profile")
-            self.background(check, lambda key: self._confirm_start(job, key), "Checking selected build volume")
+            self.background(check, lambda key: self._confirm_start(job, key, overrides.get(key)),
+                            "Checking selected build volume")
         else:
-            self._confirm_start(job, candidates[0])
+            key = candidates[0]
+            self._confirm_start(job, key, overrides.get(key))
 
-    def _confirm_start(self, job, key):
+    def _confirm_start(self, job, key, override=None):
+        if override is not None and not self.maintenance:
+            self.notice("Print Anyway requires Maintenance mode")
+            return
         if key not in self.views:
             self.notice("The selected printer was removed")
             return
@@ -1033,10 +1048,15 @@ class Window(QMainWindow):
         question = (f"Start {job.filename} on {view.printer.name} with {job.profile}?\n\n"
                     "Confirm you have inspected and cleared the build plate, verified the model and profile, "
                     "and prepared the printer.")
-        if QMessageBox.question(self, "Confirm clear build plate", question,
+        title = "Confirm clear build plate"
+        if override is not None:
+            title = "Print Anyway"
+            question += (f"\n\nThe controller reports status 0 with progress {override[1][1]!r}. "
+                         "Verify at the printer that it is idle before overriding this progress label for one job.")
+        if QMessageBox.question(self, title, question,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             try:
-                self.dispatch.begin(job, key)
+                self.dispatch.begin(job, key, override=override, maintenance=self.maintenance)
             except (RuntimeError, ValueError) as error:
                 self.notice(str(error))
 

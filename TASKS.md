@@ -27,5 +27,7 @@
 - [x] Add Maintenance password setup and master login, move Change Filament to the printer page, and test manual queue reconciliation and deletion.
 - [ ] Install 0.4.2 through Check for Updates on eShopStudentHost and verify password setup and the printer web shortcut.
 - [x] Keep queue Start clickable and verify successive printing through direct idle and status-6 transitions in simulation.
+- [x] Accept both observed status-0 idle variants and simulate the Maintenance-only print override with continued dispatch checks.
+- [ ] Verify the Polar3 queue start on eShopStudentHost after installing 0.4.4.
 - [ ] On eShopStudentHost, observe post-print telemetry from each firmware and start a second supervised job after clearing the plate.
 - [ ] On eShopStudentHost, use the 0.4.0 Polar4 checklist to verify repeated idle reconnect snapshots, camera and profiles, native job progression and controller target evidence.

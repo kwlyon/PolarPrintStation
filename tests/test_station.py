@@ -299,22 +299,25 @@ class QueueTests(unittest.TestCase):
             Commissioning.from_record(record)
 
     def test_hardware_idle_signatures_reach_queue_dispatch(self):
-        for name, serial, address, progress in (
-            ("Polar1", "P3D02412", "192.168.10.101", ""),
-            ("Polar2", "P3D05429", "192.168.10.102", "Idle"),
+        for name, serial, address, firmware, commissioned, progress in (
+            ("Polar1", "P3D02412", "192.168.10.101", "17.10.11", "", ""),
+            ("Polar2", "P3D05429", "192.168.10.102", "17.10.11", "Idle", "Idle"),
+            ("Polar3", "P3D02413", "192.168.10.103", "17.10.11", "", "Idle"),
+            ("Polar4", "P3D01032", "192.168.10.104", "1.4.01", "Idle", ""),
         ):
             with self.subTest(printer=name):
                 printer = Printer("p", name, address, serial)
                 self.store.save_printer(printer, NETWORK)
                 profile = Commissioning.from_record({
-                    "serial": serial, "firmware": "17.10.11", "ready": [0, progress], "profiles": ["200 Center"],
+                    "serial": serial, "firmware": firmware, "ready": [0, commissioned], "profiles": ["200 Center"],
                 })
-                worker = PrinterWorker(printer, None, lambda _: None, {(serial.casefold(), "17.10.11"): profile})
+                worker = PrinterWorker(printer, None, lambda _: None, {(serial.casefold(), firmware): profile})
                 # Distribute the firmware observations without opening a socket.
                 worker._update(online=True, session=object())
-                worker._event("getVersion", [{"serialNumber": serial, "currentVersion": "17.10.11"}])
+                worker._event("getVersion", [{"serialNumber": serial, "currentVersion": firmware}])
                 worker._event("getStlFiles", [{"name": "test.stl"}])
-                worker._event("statusUpdate", {"status": 0, "progress": progress, "file": None})
+                field = "stl" if firmware == "1.4.01" else "file"
+                worker._event("statusUpdate", {"status": 0, "progress": progress, field: None})
                 job = self.store.add_job("test.stl", None, "p", "200 Center")
                 self.views["p"] = worker.snapshot
                 if not progress:
@@ -329,11 +332,11 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(self.dispatch.candidates(job), ["p"])
                 self.dispatch.begin(job, "p")
                 self.assertEqual(self.sent[-1][1:3], ("start", ("test.stl", "200 Center")))
-                worker._event("statusUpdate", {"status": 3, "progress": "Printing", "file": "test.stl"})
+                worker._event("statusUpdate", {"status": 3, "progress": "Printing", field: "test.stl"})
                 self.dispatch.observe(worker.snapshot)
                 self.assertEqual(self.store.job(job.id).state, "Printing")
                 worker._event("enablePrintFileUI", None)
-                worker._event("statusUpdate", {"status": 0, "progress": progress, "file": None})
+                worker._event("statusUpdate", {"status": 0, "progress": progress, field: None})
                 self.views["p"] = worker.snapshot
                 self.dispatch.observe(worker.snapshot)
                 self.assertEqual(self.store.job(job.id).state, "Ended")
@@ -408,6 +411,69 @@ class QueueTests(unittest.TestCase):
                 validate_action(replace(view, telemetry=Telemetry.parse(sample)),
                                 "start", ("test.stl", "200 Center"))
 
+    def test_print_anyway_is_rechecked_before_upload_and_start(self):
+        from unittest.mock import Mock
+
+        profile_key = (self.printer.serial.casefold(), FIRMWARE)
+        worker = PrinterWorker(self.printer, None, lambda _: None, {profile_key: self.profile},
+                               demo=True, demo_default=False)
+        worker.transport = Mock()
+        view = replace(self.views["p"], session=object(), print_disabled=False, print_reenabled=True,
+                       telemetry=Telemetry.parse(dict(CAPTURED, status=0, progress="Standby")))
+        self.views["p"] = worker.snapshot = view
+        path = self.temp / "new.stl"
+        job = self.store.add_job(path.name, path, "p", "200 Center")
+        self.assertEqual(self.dispatch.candidates(job), [])
+        override = self.dispatch.override_options(job)["p"]
+        with self.assertRaisesRegex(RuntimeError, "requires Maintenance"):
+            self.dispatch.begin(job, "p", override=override)
+        self.dispatch.begin(job, "p", override=override, maintenance=True)
+        _, action, payload, maintenance, uploaded = self.sent[-1]
+        self.assertEqual(action, "force_upload")
+        worker._command(action, payload, maintenance)
+        worker.transport.upload.assert_called_once()
+        uploaded(None)
+        verified = replace(view, files_revision=1, files=(path.name,))
+        self.dispatch.observe(verified)
+        _, action, payload, maintenance, _ = self.sent[-1]
+        self.assertEqual(action, "force_start")
+        worker.snapshot = verified
+        with self.assertRaisesRegex(RuntimeError, "requires Maintenance"):
+            worker._command(action, payload, False)
+        for changed in (
+                replace(verified, session=object()), replace(verified, print_disabled=True),
+                replace(verified, print_reenabled=False), replace(verified, status_at=monotonic() - 60),
+                replace(verified, files_at=monotonic() - 60), replace(verified, files=()),
+                replace(verified, identity_conflict=True), replace(verified, commissioning=None),
+                replace(verified, printer=replace(self.printer, enabled=False)),
+                replace(verified, telemetry=Telemetry.parse({"status": 0, "progress": "Standby"})),
+                replace(verified, telemetry=Telemetry.parse(dict(CAPTURED, status=3, progress="Printing")))):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                worker.snapshot = changed
+                if changed.commissioning is None:
+                    worker.profiles.pop(profile_key, None)
+                else:
+                    worker.profiles[profile_key] = self.profile
+                worker._command(action, payload, maintenance)
+        self.assertFalse(any(call.args[0] == "printFile" for call in worker.transport.send.call_args_list))
+        worker.snapshot = verified
+        worker._command(action, payload, maintenance)
+        self.assertEqual(worker.transport.send.call_args.args[0], "printFile")
+        self.assertIsNone(worker.snapshot.start_override)
+
+    def test_print_anyway_preserves_queue_and_telemetry_requirements(self):
+        view = replace(self.views["p"], session=object(), print_disabled=False, print_reenabled=True)
+        job = self.store.add_job("test.stl", None, "p", "200 Center")
+        for status, progress in ((0, "Fault"), (0, "Heating"), (0, "Serial Connection"), (1, "Standby")):
+            with self.subTest(status=status, progress=progress):
+                self.views["p"] = replace(view, telemetry=Telemetry.parse(dict(CAPTURED, status=status, progress=progress)))
+                self.assertEqual(self.dispatch.override_options(job), {})
+        self.views["p"] = replace(view, telemetry=Telemetry.parse(dict(CAPTURED, status=0, progress="Standby")))
+        self.assertTrue(self.dispatch.override_options(job))
+        held = self.store.add_job("test.stl", None, "p", "200 Center")
+        self.store.reserve(held.id, "p")
+        self.assertEqual(self.dispatch.override_options(job), {})
+
     def test_blank_readiness_clears_on_reconnect_and_rejects_ambiguous_telemetry(self):
         from unittest.mock import Mock
         from polarprintstation.printers import validate_action
@@ -438,7 +504,7 @@ class QueueTests(unittest.TestCase):
         worker._event("getStlFiles", [{"name": "test.stl"}])
         for data in (
             {"status": 0, "file": None},
-            dict(blank, progress=None), dict(blank, progress=" "), dict(blank, progress="Idle"),
+            dict(blank, progress=None), dict(blank, progress=" "), dict(blank, progress="Starting"),
             dict(blank, file="other.stl"), {"status": 0, "progress": ""}, dict(blank, file=42),
         ):
             with self.subTest(data=data):

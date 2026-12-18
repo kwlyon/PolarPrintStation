@@ -45,7 +45,7 @@ The dialog stores records in the existing `live/commissioned.json` under the sta
 | max_temperature_c | Historical extruder limit retained for compatibility |
 | controls | Individual verified operations selected in the dialog. Existing records can also contain the legacy `heat`, `motion`, and `calibration` groups. |
 
-The two observed 17.10.11 units detect different ready signatures in the dialog. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. An empty signature requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
+The observed 17.10.11 units report two forms of idle. Polar1 (P3D02412) reports `[0, ""]` and Polar2 (P3D05429) reports `[0, "Idle"]`. Polar3 has reported `[0, "Idle"]` with a saved `[0, ""]` commissioning signature. The dialog still shows the observed value and the queue accepts either form for those commissioning entries. Blank progress requires an explicit empty progress field, an explicit null or empty active file, fresh telemetry, a matching identity, and the latest print-UI event on that connection to be `enablePrintFileUI`. A disable event or reconnect removes that authorization. A `Serial Connection` progress message never authorizes printing.
 
 ### Verify Polar4 (1.4.01)
 

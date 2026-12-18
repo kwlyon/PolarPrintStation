@@ -28,6 +28,8 @@ python -m venv .venv
 
 **Confirm plate & start** is always available in the queue. If the station cannot start your selection, clicking it shows the current requirements. When the printer clears a tracked job without confirming its result, the queue records **Ended**. Inspect the part and clear the plate before dispatching the next job.
 
+For printers commissioned with either blank progress or `Idle` at status 0, both reports work with regular Start. Blank progress still requires native print enable.
+
 The **Offline G-code export** tools use a local CuraEngine installation and compatible Cura definitions. Its parameters apply to the offline export. Onboard jobs use the firmware configuration selected above. The printer queue accepts STL only.
 
 ## Maintenance mode
@@ -41,6 +43,8 @@ To customize the master password for your deployment, edit `MASTER_PASSWORD` in 
 On a printer's detail page, use **Open printer web controls** for temperature, homing, calibration and other manual adjustments. **Change Filament** is available on the same page in Maintenance during a print when the control has been commissioned. Use **Resume** after loading filament.
 
 In the print queue, select one or more records and choose **Delete Permanently**, including active or unresolved jobs. **Clear Finished Jobs** removes completed, canceled, failed and ended entries. **Reconcile** lets you record an outcome for one selected job even if the printer is offline. These actions update queue history. Any physical print continues, and local and printer-stored STL files stay in place. Continue to verify the printer and clear the plate before starting another job.
+
+Choose **Print Anyway** for a queued job if its only dispatch blocker is an unfamiliar status-0 idle label. Confirm at the printer that it is idle and that the plate is clear. The override applies to the selected job and current printer connection. Native print permission, current telemetry, an empty active-model field, the approved profile and queue checks are required.
 
 ## Live operation and development
 

@@ -19,6 +19,7 @@ INCOMING = (
 ACTIVE = frozenset({"Heating", "Slicing", "Printing", "Paused", "Cold paused", "Filament change"})
 PAUSED = frozenset({"Paused", "Cold paused", "Filament change"})
 BLANK_READY = (0, "")
+IDLE_VARIANTS = frozenset({BLANK_READY, (0, "idle")})
 
 
 def number(value):
@@ -159,6 +160,18 @@ class Telemetry:
     def active_file_clear(self):
         return self.file == ""
 
+    def matches_ready(self, commissioned):
+        actual = self.ready_signature
+        return actual == commissioned or (actual in IDLE_VARIANTS and commissioned in IDLE_VARIANTS)
+
+    @property
+    def unrecognized_idle(self):
+        return (self.code == 0 and bool(self.ready_signature[1]) and self.state() == "Unknown"
+                and not re.search(r"\b(printing|heating|slicing|paus\w*|filament change|stepping|busy|"
+                                  r"updat\w*|start\w*|prepar\w*|hom\w*|calibrat\w*|stopp\w*|"
+                                  r"error\w*|fault\w*|fail\w*|emergency|serial connection)\b",
+                                  f"{self.progress} {self.detail}", re.IGNORECASE))
+
     @property
     def post_print(self):
         if self.code != 6 or self.ready_signature[1] is None:
@@ -185,8 +198,8 @@ class Telemetry:
             return "Slicing"
         if self.code in associated:
             return associated[self.code]
-        if (ready and self.ready_signature == ready and self.active_file_clear
-                and (ready != BLANK_READY or print_enabled)):
+        if (ready and self.matches_ready(ready) and self.active_file_clear
+                and (self.ready_signature != BLANK_READY or print_enabled)):
             return "Ready"
         return "Unknown"
 

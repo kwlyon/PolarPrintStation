@@ -1,5 +1,11 @@
 # Project status
 
+## 0.4.4 Polar3 idle compatibility
+
+Polar3 reported status 0 and `Idle` after being commissioned with status 0 and blank progress. The queue now recognizes both forms for either commissioning signature. Native print enable is still required when the reported progress is blank. Maintenance can authorize **Print Anyway** for one queued job on a verified connection with an unfamiliar status-0 label and native print enable. The worker rechecks the conditions before upload and dispatch.
+
+Verification on Windows with `QT_QPA_PLATFORM=offscreen`. `python -m unittest discover -s tests -q` ran 73 tests with 70 passes and three platform-dependent skips. Three consecutive `python -m unittest discover -s tests -p test_gui.py -q` runs passed all nine GUI tests. The regression replays the reported Polar3 mismatch with simulated telemetry. Next, update eShopStudentHost and run the queued job through the regular Start button after physically checking the plate.
+
 ## 0.4.3 Successive print dispatch
 
 The queue's **Confirm plate & start** control stays clickable and explains current blockers. The original web clients hide active-print controls at status 6. The station now recognizes that post-print state for supported firmware and can dispatch after an explicitly empty active model and new native print enable. A tracked job releases its reservation when the same session confirms renewed readiness. A job without a verified completion result shows **Ended**.

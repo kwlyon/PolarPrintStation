@@ -300,8 +300,8 @@ def build_release(release, revision, wheelhouse, backup):
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONNOUSERSITE="1")
         env.pop("PYTHONPATH", None)
         flags = ["--no-index", "--find-links", str(wheelhouse)] if wheelhouse else []
-        command(python, "-m", "pip", "install", *flags, source, env=env, timeout=900)
-        command(python, "-m", "pip", "check", env=env, timeout=120)
+        command(python, "-m", "pip", "install", *flags, source, "packaging", env=env, timeout=900)
+        command(python, source / "scripts/check_dependencies.py", env=env, timeout=120)
         command(python, "-c", "import PyQt5.QtWidgets, requests, socketio, engineio", env=env, timeout=30)
         command(python, "-m", "unittest", "discover", "-s", source / "tests", "-v",
                 cwd=source, env=env, timeout=240)
@@ -378,26 +378,47 @@ def desktop_arg(value):
     return '"' + value + '"'
 
 
+def desktop_directory():
+    lookup = shutil.which("xdg-user-dir")
+    if lookup:
+        result = subprocess.run([lookup, "DESKTOP"], capture_output=True, text=True, timeout=5)
+        desktop = Path(result.stdout.strip())
+        if result.returncode == 0 and desktop.is_absolute() and desktop != Path.home():
+            return desktop
+    return Path.home() / "Desktop"
+
+
+def add_desktop_entry(entry, content, mode=0o644):
+    if entry.exists() or entry.is_symlink():
+        return
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    pending = entry.with_name(f".{entry.name}.{uuid4().hex}")
+    try:
+        with pending.open("x", encoding="utf-8") as file:
+            file.write(content)
+        pending.chmod(mode)
+        if not (entry.exists() or entry.is_symlink()):
+            pending.replace(entry)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def launchers(data, link):
     home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     applications = home / "applications"
-    applications.mkdir(parents=True, exist_ok=True)
     live = applications / "org.polarprintstation.desktop"
     autostart = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "autostart"
-    autostart.mkdir(parents=True, exist_ok=True)
     template = (PROJECT / "scripts/org.polarprintstation.desktop").read_text(encoding="utf-8")
     args = " ".join(map(desktop_arg, (link / "bin/polarprintstation", "--data-dir", data)))
-    for entry in (live, autostart / live.name):
-        if not entry.exists():
-            with entry.open("x", encoding="utf-8") as desktop:
-                desktop.write(template.replace('"@LAUNCHER@"', args))
+    content = template.replace('"@LAUNCHER@"', args)
+    add_desktop_entry(live, content)
+    add_desktop_entry(autostart / live.name, content)
+    add_desktop_entry(desktop_directory() / live.name, content, mode=0o755)
     update = applications / "org.polarprintstation.update.desktop"
-    if not update.exists():
-        template = (PROJECT / "scripts/org.polarprintstation.update.desktop").read_text(encoding="utf-8")
-        args = " ".join(map(desktop_arg, (PROJECT / "scripts/update-debian.sh", "--data-dir", data,
-                                         "--launcher")))
-        with update.open("x", encoding="utf-8") as desktop:
-            desktop.write(template.replace("@ARGS@", args))
+    template = (PROJECT / "scripts/org.polarprintstation.update.desktop").read_text(encoding="utf-8")
+    args = " ".join(map(desktop_arg, (PROJECT / "scripts/update-debian.sh", "--data-dir", data,
+                                     "--launcher")))
+    add_desktop_entry(update, template.replace("@ARGS@", args))
 
 
 def run(args):

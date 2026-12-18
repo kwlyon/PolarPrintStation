@@ -6,17 +6,48 @@ test "$(dpkg --print-architecture)" = arm64
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates git sudo
+apt-get install -y --no-install-recommends ca-certificates git sudo python3
 useradd -m station
 printf 'station ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/station-ci
 chmod 0440 /etc/sudoers.d/station-ci
 git config --global --add safe.directory /checkout
 git init --bare -b main /tmp/station-origin.git
-git -C /checkout push /tmp/station-origin.git HEAD:refs/heads/pi-arm64 v0.4.4:refs/heads/main
+git -C /checkout push /tmp/station-origin.git \
+    pi-arm64-v0.4.4-r1:refs/heads/pi-arm64 v0.4.4:refs/heads/main
 git --git-dir=/tmp/station-origin.git tag pi-arm64-test refs/heads/pi-arm64
 chown -R station:station /tmp/station-origin.git
 git config --system url.file:///tmp/station-origin.git.insteadOf https://github.com/kwlyon/PolarPrintStation.git
 
+# Replicate the Raspberry Pi OS report with bad inherited metadata before installing r1.
+python3 - <<'PY'
+from pathlib import Path
+import site
+
+root = next(Path(path) for path in site.getsitepackages() if path.startswith("/usr/local/"))
+for name in ("pi-ci-apt-listchanges", "types-pi-ci"):
+    dist_info = root / f"{name.replace('-', '_')}-1.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        f"Name: {name}\nVersion: 1.0\nRequires-Dist: pi-ci-missing\n", encoding="utf-8")
+PY
+project=/data/Applications/PolarPrintStation
+if sudo -u station -H sh /checkout/scripts/install-raspberry-pi.sh >/tmp/pi-r1.log 2>&1; then
+    echo "Expected r1 to stop on unrelated system metadata" >&2
+    exit 1
+fi
+if ! grep -Ei 'pi.ci.apt.listchanges.*pi.ci.missing|types.pi.ci.*pi.ci.missing' /tmp/pi-r1.log; then
+    cat /tmp/pi-r1.log >&2
+    exit 1
+fi
+test ! -e "$project/.venv"
+test ! -L "$project/.venv"
+test -n "$(find "$project/.station-releases" -name venv -print -quit)"
+
+git -C /checkout push /tmp/station-origin.git HEAD:refs/heads/pi-arm64
+sudo -u station -H git -C "$project" fetch origin pi-arm64
+sudo -u station -H git -C "$project" merge --ff-only origin/pi-arm64
+sudo -u station -H sh -c 'mkdir -p "$HOME/.config" "$HOME/Shop Desktop"
+    printf "XDG_DESKTOP_DIR=\"\$HOME/Shop Desktop\"\n" > "$HOME/.config/user-dirs.dirs"'
 sudo -u station -H sh /checkout/scripts/install-raspberry-pi.sh
 
 sudo -u station -H env QT_QPA_PLATFORM=offscreen sh -eu <<'STATION'
@@ -27,6 +58,7 @@ python=.venv/bin/python
 test -L .venv
 test -f "$HOME/.config/autostart/org.polarprintstation.desktop"
 test -f "$HOME/.local/share/applications/org.polarprintstation.desktop"
+test -x "$HOME/Shop Desktop/org.polarprintstation.desktop"
 command -v CuraEngine
 
 # Exercise the installed raster GUI in demo mode.

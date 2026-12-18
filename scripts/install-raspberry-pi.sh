@@ -38,7 +38,7 @@ fi
 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends ca-certificates git python3-venv python3-pyqt5 \
-    qtwayland5 xwayland cura-engine cura
+    qtwayland5 xwayland cura-engine cura xdg-user-dirs
 
 for path in /data /data/Applications; do
     if [ ! -d "$path" ]; then

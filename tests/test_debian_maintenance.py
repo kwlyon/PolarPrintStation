@@ -19,6 +19,7 @@ from polarprintstation.maintenance_check import inspect_state
 from polarprintstation.protocol import Telemetry
 from polarprintstation.station_lock import marker_path, station_lock
 from polarprintstation.storage import Store
+from polarprintstation.updates import check_update
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/debian_maintenance.py"
 spec = importlib.util.spec_from_file_location("debian_maintenance", SCRIPT)
@@ -136,17 +137,32 @@ class MaintenanceTests(unittest.TestCase):
             git("-C", upstream, "config", "user.name", "Updater Test")
             git("-C", upstream, "config", "user.email", "updater@example.invalid")
             git("-C", upstream, "commit", "--allow-empty", "-m", "Initial release")
-            git("clone", "--no-hardlinks", upstream, checkout)
+            production = root / "production"
+            git("clone", "--no-hardlinks", upstream, production)
+            git("-C", upstream, "switch", "-c", maintenance.CHANNEL)
+            (upstream / "scripts").mkdir()
+            (upstream / "scripts/install-raspberry-pi.sh").touch()
+            git("-C", upstream, "add", "scripts")
+            git("-C", upstream, "commit", "-m", "Pi release")
+            git("clone", "--no-hardlinks", "--branch", maintenance.CHANNEL, upstream, checkout)
             old = git("-C", checkout, "rev-parse", "HEAD")
+            production_head = git("-C", production, "rev-parse", "HEAD")
             git("-C", upstream, "commit", "--allow-empty", "-m", "Next release")
             new = git("-C", upstream, "rev-parse", "HEAD")
+            git("-C", upstream, "tag", "pi-arm64-test", new)
+            self.assertIsNone(check_update(production, production_head))
+            self.assertEqual(check_update(checkout, old).commit, new)
             with patch.object(maintenance, "PROJECT", checkout):
                 self.assertEqual(maintenance.choose_revision(False), (old, new))
                 self.assertEqual(maintenance.choose_revision(True), (old, old))
+                git("-C", checkout, "branch", "--set-upstream-to=origin/main", maintenance.CHANNEL)
+                with self.assertRaisesRegex(RuntimeError, "must track origin/pi-arm64"):
+                    maintenance.choose_revision(False)
             self.assertEqual(git("-C", checkout, "rev-parse", "HEAD"), old)
 
     def test_launcher_install_keeps_existing_live_entry(self):
-        with TemporaryDirectory() as directory, patch.dict("os.environ", XDG_DATA_HOME=directory):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", XDG_DATA_HOME=directory,
+                                                           XDG_CONFIG_HOME=directory):
             applications = Path(directory) / "applications"
             applications.mkdir()
             live = applications / "org.polarprintstation.desktop"
@@ -159,6 +175,9 @@ class MaintenanceTests(unittest.TestCase):
             self.assertIn('Name=Update PolarPrintStation', update)
             self.assertIn('Terminal=true', update)
             self.assertIn(f'"--data-dir" "{maintenance.desktop_arg(data)[1:-1]}"', update)
+            autostart = Path(directory) / "autostart" / live.name
+            self.assertIn(f'"--data-dir" "{maintenance.desktop_arg(data)[1:-1]}"',
+                          autostart.read_text(encoding="utf-8"))
 
     def test_rollback_selects_only_databases_with_newer_schemas(self):
         live, demo = map(str, maintenance.DATABASES)

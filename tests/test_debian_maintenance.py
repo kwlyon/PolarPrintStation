@@ -25,6 +25,44 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/debian_maintenance.py"
 spec = importlib.util.spec_from_file_location("debian_maintenance", SCRIPT)
 maintenance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(maintenance)
+checker_spec = importlib.util.spec_from_file_location("check_dependencies", SCRIPT.with_name("check_dependencies.py"))
+checker = importlib.util.module_from_spec(checker_spec)
+checker_spec.loader.exec_module(checker)
+
+
+class DependencyTests(unittest.TestCase):
+    def test_checks_reachable_metadata_only_including_inherited_qt_and_extras(self):
+        with TemporaryDirectory() as candidate, TemporaryDirectory() as system:
+            def write_distribution(root, name, version, *requirements):
+                directory = Path(root) / f"{name.replace('-', '_')}-{version}.dist-info"
+                directory.mkdir(exist_ok=True)
+                (directory / "METADATA").write_text(
+                    f"Name: {name}\nVersion: {version}\n"
+                    + "".join(f"Requires-Dist: {requirement}\n" for requirement in requirements),
+                    encoding="utf-8",
+                )
+
+            write_distribution(candidate, "PolarPrintStation", "0.4.4", "PyQt5==5.15.11",
+                               'transport-fixture[http]; python_version >= "3.10"',
+                               'windows-fixture; python_version < "3.10"')
+            write_distribution(system, "PyQt5", "5.15.11", "PyQt5-sip>=12.15")
+            write_distribution(system, "PyQt5-sip", "12.17")
+            write_distribution(candidate, "transport-fixture", "1.0",
+                               'requests-fixture>=2; extra == "http"',
+                               'dev-fixture; extra == "dev"')
+            write_distribution(candidate, "requests-fixture", "2.0", "ssl-fixture>=1")
+            write_distribution(system, "ssl-fixture", "1.0", "transport-fixture")
+            write_distribution(system, "apt-listchanges", "4.0", "missing-apt-fixture")
+            write_distribution(system, "types-legacy-fixture", "1.0", "missing-types-fixture")
+            with patch.object(sys, "path", [candidate, system, *sys.path]):
+                self.assertEqual(checker.dependency_errors("PolarPrintStation"), [])
+                # An invalid venv copy shadows a valid system dependency.
+                write_distribution(candidate, "PyQt5-sip", "12.14")
+                shutil.rmtree(Path(system) / "ssl_fixture-1.0.dist-info")
+                self.assertEqual(checker.dependency_errors("PolarPrintStation"), [
+                    "pyqt5 requires PyQt5-sip>=12.15, but pyqt5-sip==12.14 is installed",
+                    "requests-fixture requires ssl-fixture>=1, which is missing",
+                ])
 
 
 class MigrationTests(unittest.TestCase):
@@ -164,7 +202,8 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_launcher_install_keeps_existing_live_entry(self):
         with TemporaryDirectory() as directory, patch.dict("os.environ", XDG_DATA_HOME=directory,
-                                                           XDG_CONFIG_HOME=directory):
+                                                           XDG_CONFIG_HOME=directory), patch.object(
+                maintenance, "desktop_directory", return_value=Path(directory) / "Shop Desktop"):
             applications = Path(directory) / "applications"
             applications.mkdir()
             live = applications / "org.polarprintstation.desktop"
@@ -180,6 +219,10 @@ class MaintenanceTests(unittest.TestCase):
             autostart = Path(directory) / "autostart" / live.name
             self.assertIn(f'"--data-dir" "{maintenance.desktop_arg(data)[1:-1]}"',
                           autostart.read_text(encoding="utf-8"))
+            shortcut = Path(directory) / "Shop Desktop" / live.name
+            self.assertEqual(shortcut.read_text(encoding="utf-8"), autostart.read_text(encoding="utf-8"))
+            if sys.platform == "linux":
+                self.assertEqual(shortcut.stat().st_mode & 0o777, 0o755)
 
     def test_rollback_selects_only_databases_with_newer_schemas(self):
         live, demo = map(str, maintenance.DATABASES)

@@ -1,5 +1,11 @@
 # Project status
 
+## Raspberry Pi ARM64 deployment
+
+The `pi-arm64` branch starts at production v0.4.4 and keeps `src/` and the application's dependency declarations identical. ARM64 packaging uses Trixie's system PyQt5 in the managed venv, supports root-backed or mounted `/data`, and creates XDG autostart. Pi updates are restricted to `origin/pi-arm64`; production continues to follow `origin/main`.
+
+Verification on Windows with `QT_QPA_PLATFORM=offscreen` and `python -m unittest discover -s tests -q` ran 73 tests, 70 passed and three were skipped for platform limitations. The branch workflow runs a separate end-to-end check in a native ARM64 Debian 13 container, including install, CuraEngine, simulated startup, independent Git update channels and rollback. See the workflow run for its result. Physical Pi OS desktop, microSD or USB SSD operation, network configuration and live printer behavior remain site acceptance checks. See [the Raspberry Pi deployment guide](docs/RASPBERRY_PI.md).
+
 ## 0.4.4 Polar3 idle compatibility
 
 Polar3 reported status 0 and `Idle` after being commissioned with status 0 and blank progress. The queue now recognizes both forms for either commissioning signature. Native print enable is still required when the reported progress is blank. Maintenance can authorize **Print Anyway** for one queued job on a verified connection with an unfamiliar status-0 label and native print enable. The worker rechecks the conditions before upload and dispatch.

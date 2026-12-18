@@ -1,5 +1,8 @@
 # Tasks
 
+- [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
+- [ ] Verify display, login launch, printer Ethernet and DHCP, and one supervised print on the physical Raspberry Pi 4.
+
 - [x] M0. Initialize local Git and preserve reference evidence and requirements.
 - [x] M1. Implement legacy transport, bounded HTTP upload, per-printer workers and in-process simulator. Native dependency/loopback check pending.
 - [x] M2. Implement registry, dashboard, individual printer views, camera and diagnostics. Qt smoke test and live camera pending.

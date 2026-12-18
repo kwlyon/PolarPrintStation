@@ -9,11 +9,11 @@ From a terminal in the Pi desktop, as the user who will run the station:
 ```sh
 cd "$HOME"
 curl --fail --location --output install-raspberry-pi.sh \
-  https://raw.githubusercontent.com/kwlyon/PolarPrintStation/pi-arm64-v0.4.4-r1/scripts/install-raspberry-pi.sh
+  https://raw.githubusercontent.com/kwlyon/PolarPrintStation/pi-arm64-v0.4.4-r2/scripts/install-raspberry-pi.sh
 sh install-raspberry-pi.sh
 ```
 
-The installer checks the OS and ARM64 userland, installs dependencies through APT, clones the `pi-arm64` channel, and runs the managed installation and its full offscreen test gate. Sudo is used for package installation and for new directory ownership. The application and its updates run under the desktop user. A busy application, another maintenance operation, or active printing blocks installation or update.
+The installer checks the OS and ARM64 userland, installs dependencies through APT, clones the `pi-arm64` channel, and runs the managed installation and its full offscreen test gate. Dependency validation checks the application's installed dependency graph, including inherited packages such as Qt and SIP. Sudo is used for package installation and for new directory ownership. The application and its updates run under the desktop user. A busy application, another maintenance operation, or active printing blocks installation or update.
 
 | Purpose | Path |
 | --- | --- |
@@ -30,7 +30,20 @@ cd /data/Applications/PolarPrintStation
 .venv/bin/polarprintstation --demo --data-dir /data/Printing/PolarPrintStation
 ```
 
-Open a simulated printer, stage a small STL and try the demo queue. Close the demo before opening the live station. The application menu and the XDG autostart entry under `${XDG_CONFIG_HOME:-$HOME/.config}/autostart` use the same live data directory. Existing launchers are preserved. On Raspberry Pi OS, open **Preferences → Control Centre → System**, set **Boot** to the desktop, and turn on **Desktop Auto Login** for the station user. In **Display**, turn off **Screen Blanking**. Reboot to verify the login and launcher. [Raspberry Pi configuration documentation](https://www.raspberrypi.com/documentation/computers/configuration.html)
+Open a simulated printer, stage a small STL and try the demo queue. Close the demo before opening the live station. The application menu, executable shortcut in the XDG Desktop directory and XDG autostart entry under `${XDG_CONFIG_HOME:-$HOME/.config}/autostart` use the same live data directory. Existing launchers are preserved. On Raspberry Pi OS, open **Preferences → Control Centre → System**, set **Boot** to the desktop, and turn on **Desktop Auto Login** for the station user. In **Display**, turn off **Screen Blanking**. Reboot to verify the login and launcher. [Raspberry Pi configuration documentation](https://www.raspberrypi.com/documentation/computers/configuration.html)
+
+### Retry an r1 install stopped at dependency validation
+
+If r1 failed before activating `.venv`, run the following on the Pi as the desktop user. Leave its existing checkout, candidate environments, backups and station data in place. The corrected installer stages a new candidate.
+
+```sh
+cd /data/Applications/PolarPrintStation &&
+git fetch origin tag pi-arm64-v0.4.4-r2 &&
+git merge --ff-only pi-arm64-v0.4.4-r2 &&
+sh scripts/install-raspberry-pi.sh
+```
+
+If a different failure interrupted the cutover and the installer reports a recovery journal, first run `sh scripts/update-debian.sh --recover` and follow the prompts. The dependency validation failure occurs before that journal is created.
 
 ## Move the workstation data
 
@@ -125,6 +138,8 @@ git -C /data/Applications/PolarPrintStation branch -vv
 ```
 
 The Pi checkout must track `origin/pi-arm64`. The workstation continues to track `origin/main`. Both update buttons follow their configured Git upstream rather than GitHub's latest-release listing or release assets. The Pi launcher uses the existing Debian staging, backup, active-print check, full tests, migration, and restart. Choose **Enter maintenance → Check for Updates → Update & Restart** when the printers are idle. See [Deployment](DEPLOYMENT.md#rollback-and-interrupted-updates) for the original recovery procedure. A Pi release tag begins with `pi-arm64-` and its installer provisions native dependencies on the Pi.
+
+If you build a Pi wheelhouse for offline use, include the `packaging` wheel used by the deployment dependency validator. Keep the Pi's APT-provided PyQt5 and SIP packages installed.
 
 ## Compatibility audit
 

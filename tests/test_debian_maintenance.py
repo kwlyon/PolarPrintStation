@@ -136,7 +136,9 @@ class MaintenanceTests(unittest.TestCase):
             git("init", "-b", "main", upstream)
             git("-C", upstream, "config", "user.name", "Updater Test")
             git("-C", upstream, "config", "user.email", "updater@example.invalid")
-            git("-C", upstream, "commit", "--allow-empty", "-m", "Initial release")
+            (upstream / "pyproject.toml").write_text('[project]\nversion = "0.4.4"\n', encoding="utf-8")
+            git("-C", upstream, "add", "pyproject.toml")
+            git("-C", upstream, "commit", "-m", "Initial release")
             production = root / "production"
             git("clone", "--no-hardlinks", upstream, production)
             git("-C", upstream, "switch", "-c", maintenance.CHANNEL)

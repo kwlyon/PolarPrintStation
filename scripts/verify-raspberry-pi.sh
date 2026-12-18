@@ -16,6 +16,7 @@ git -C /checkout push /tmp/station-origin.git \
     pi-arm64-v0.4.4-r1:refs/heads/pi-arm64 v0.4.4:refs/heads/main
 git --git-dir=/tmp/station-origin.git tag pi-arm64-test refs/heads/pi-arm64
 chown -R station:station /tmp/station-origin.git
+git config --global --add safe.directory /tmp/station-origin.git
 git config --system url.file:///tmp/station-origin.git.insteadOf https://github.com/kwlyon/PolarPrintStation.git
 
 # Replicate the Raspberry Pi OS report with bad inherited metadata before installing r1.

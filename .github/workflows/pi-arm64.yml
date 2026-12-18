@@ -1,0 +1,25 @@
+name: Raspberry Pi ARM64 deployment
+
+on:
+  push:
+    branches: [pi-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trixie-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install, test and update on native ARM64 Debian Trixie
+        run: |
+          test "$(uname -m)" = aarch64
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/checkout:ro" debian:trixie-slim \
+            sh /checkout/scripts/verify-raspberry-pi.sh

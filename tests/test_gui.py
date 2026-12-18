@@ -447,6 +447,64 @@ class GuiTest(unittest.TestCase):
                 lock.unlock()
                 application.processEvents()
 
+    def test_print_anyway_requires_maintenance_and_confirmation(self):
+        from PyQt5.QtCore import QLockFile
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from polarprintstation.app import Window
+        from polarprintstation.commissioning import Commissioning
+        from polarprintstation.printers import Printer, Snapshot
+        from polarprintstation.protocol import Telemetry
+
+        application = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            lock = QLockFile(str(path / "test.lock"))
+            self.assertTrue(lock.tryLock(0))
+            window = Window(path, IPv4Network("192.168.10.0/24"), False, lock)
+            window.show()
+            try:
+                printer = Printer("polar3", "Polar3", "192.168.10.103", "P3D02413")
+                profile = Commissioning.from_record({
+                    "serial": printer.serial, "firmware": "17.10.11", "ready": [0, ""], "profiles": ["320 Radius"],
+                })
+                view = Snapshot(printer, online=True, serial=printer.serial, firmware=profile.firmware,
+                                session=object(), commissioning=profile, print_disabled=False, print_reenabled=True,
+                                telemetry=Telemetry.parse({"status": 0, "progress": "Idle", "file": None}),
+                                status_at=monotonic(), files_at=monotonic(), files=("test.stl",))
+                window.store.save_printer(printer, window.network)
+                window.views[printer.id] = view
+                job = window.store.add_job("test.stl", None, printer.id, "320 Radius")
+                window._show(2)
+                window._render()
+                window.table.selectRow(0)
+                self.assertTrue(window.force_start.isHidden())
+                window._start_job(force=True)
+                self.assertEqual(window.dispatch.candidates(job), [printer.id])
+                with (patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as confirm,
+                      patch.object(window.dispatch, "begin") as begin):
+                    window.queue_buttons["Confirm plate & start"].click()
+                    self.assertEqual(confirm.call_args.args[1], "Confirm clear build plate")
+                    self.assertIsNone(begin.call_args.kwargs["override"])
+                self.enter_maintenance(window)
+                self.assertFalse(window.force_start.isEnabled())
+                window.views[printer.id] = replace(
+                    view, telemetry=Telemetry.parse({"status": 0, "progress": "Standby", "file": None}))
+                window._queue_control_states()
+                self.assertTrue(window.force_start.isEnabled())
+                with (patch.object(QMessageBox, "question", side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm,
+                      patch.object(window.dispatch, "begin") as begin):
+                    window.force_start.click()
+                    begin.assert_not_called()
+                    window.force_start.click()
+                    self.assertEqual(confirm.call_args.args[1], "Print Anyway")
+                    self.assertIn("Verify at the printer", confirm.call_args.args[2])
+                    self.assertEqual(begin.call_args.kwargs["override"][1], (0, "standby"))
+                    self.assertTrue(begin.call_args.kwargs["maintenance"])
+            finally:
+                window.close()
+                lock.unlock()
+                application.processEvents()
+
     def test_dashboard_detail_and_queue_in_demo(self):
         from PyQt5.QtCore import QLockFile
         from PyQt5.QtTest import QTest

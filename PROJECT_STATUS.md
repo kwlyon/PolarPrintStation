@@ -1,5 +1,11 @@
 # Project status
 
+## Raspberry Pi ARM64 v0.4.4 r2
+
+On Raspberry Pi OS, the r1 install completed dependency installation but stopped when pip checked unrelated inherited system distributions such as apt-listchanges and types packages. The Pi deployment now validates the complete reachable installed PolarPrintStation dependency graph and retains the full offscreen test gate. The installer also provisions the executable desktop shortcut, in addition to the menu and XDG autostart entries.
+
+On Windows, `python -m unittest discover -s tests -q` with `QT_QPA_PLATFORM=offscreen` ran 74 tests, with 71 passes and three platform-dependent skips. The native ARM64 workflow recreates the r1 failure using deliberately broken system metadata, then recovers the same checkout and checks its launchers, demo, Cura export, independent update channels and rollback. See the [Pi guide](docs/RASPBERRY_PI.md#retry-an-r1-install-stopped-at-dependency-validation) for the recovery procedure. Verify the menu, desktop click and autostart on the physical Pi.
+
 ## Raspberry Pi ARM64 deployment
 
 The `pi-arm64` branch starts at production v0.4.4 and keeps `src/` and the application's dependency declarations identical. ARM64 packaging uses Trixie's system PyQt5 in the managed venv, supports root-backed or mounted `/data`, and creates XDG autostart. Pi updates are restricted to `origin/pi-arm64`; production continues to follow `origin/main`.

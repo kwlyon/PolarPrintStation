@@ -1,6 +1,7 @@
 # Tasks
 
 - [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
+- [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.
 - [ ] Verify display, login launch, printer Ethernet and DHCP, and one supervised print on the physical Raspberry Pi 4.
 
 - [x] M0. Initialize local Git and preserve reference evidence and requirements.

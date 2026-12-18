@@ -123,7 +123,18 @@ class Snapshot:
         state = self.state
         return state == "Ready" or state in {"Print ended", "Completed"} and self.post_print_clear
 
-    def start_blockers(self, name, config, *, uploading=False):
+    @property
+    def start_override(self):
+        """Bind a Maintenance exception to this connection and observed progress."""
+        if (self.session is not None and self.printer.enabled and self.fresh() and self.serial
+                and not self.identity_conflict and self.commissioning and self.adapter.supported
+                and self.print_disabled is False and self.print_reenabled
+                and self.telemetry.active_file_clear and self.telemetry.unrecognized_idle
+                and not self.start_ready):
+            return self.session, self.telemetry.ready_signature
+        return None
+
+    def start_blockers(self, name, config, *, uploading=False, override=None):
         reasons = []
         if not self.printer.enabled:
             reasons.append("Printer is disabled in the registry")
@@ -150,13 +161,16 @@ class Snapshot:
 
         ready = profile.ready if profile else None
         post_print = self.telemetry and self.telemetry.post_print and self.adapter.supported
+        override_allowed = override is not None and override == self.start_override
+        if override is not None and not override_allowed:
+            reasons.append("The confirmed idle status or connection changed. Check the printer before trying again")
         if self.telemetry:
             if not self.telemetry.active_file_clear:
                 if self.telemetry.file:
                     reasons.append(f"Printer reports active file {self.telemetry.file!r}")
                 else:
                     reasons.append("Waiting for the printer to report an empty active file")
-            if ready and self.telemetry.ready_signature != ready and not post_print:
+            if ready and not self.telemetry.matches_ready(ready) and not post_print and not override_allowed:
                 actual_code, actual_progress = self.telemetry.ready_signature
                 reasons.append(f"Reported status {actual_code}, progress {actual_progress!r} "
                                f"differs from commissioned ready status {ready[0]}, progress {ready[1]!r}")
@@ -168,7 +182,8 @@ class Snapshot:
             reasons.append("Native firmware has disabled print start")
         elif post_print and not self.print_reenabled:
             reasons.append("Waiting for the printer to re-enable printing after the last job")
-        elif ready == BLANK_READY and self.print_disabled is None:
+        elif (self.telemetry and ready and self.telemetry.matches_ready(ready)
+              and self.telemetry.ready_signature == BLANK_READY and self.print_disabled is None):
             reasons.append("Waiting for native firmware to enable print start")
 
         if self.files_at < 0:
@@ -179,17 +194,19 @@ class Snapshot:
             reasons.append(f"File {name!r} is already stored on the printer")
         elif not uploading and self.files_at >= 0 and name not in self.files:
             reasons.append(f"File {name!r} is missing from the printer file list")
-        if not reasons and not self.start_ready:
+        if not reasons and not (self.start_ready or override_allowed):
             reasons.append("The controller has not reached its commissioned ready state")
         return reasons
 
 
-def validate_action(snapshot, action, payload=None, maintenance=False):
+def validate_action(snapshot, action, payload=None, maintenance=False, *, override=None):
     """Return the ordered wire commands after applying the station's authorization gates."""
     adapter = snapshot.adapter
     if action == "start":
+        if override is not None and not maintenance:
+            raise RuntimeError("Print Anyway requires Maintenance mode")
         name, config = payload
-        reasons = snapshot.start_blockers(name, config)
+        reasons = snapshot.start_blockers(name, config, override=override)
         if reasons:
             raise RuntimeError(". ".join(reasons))
         return adapter.start(snapshot.printer.address, name, config)
@@ -469,11 +486,19 @@ class PrinterWorker:
             self.reconnect_at = 0
             return
         self._sync_commissioning()
+        override = None
+        if action in {"force_start", "force_upload"}:
+            if not maintenance:
+                raise RuntimeError("Print Anyway requires Maintenance mode")
+            payload, override = payload
+            if override is None or override != self.snapshot.start_override:
+                raise RuntimeError("The confirmed idle status or connection changed. Check the printer before trying again.")
+            action = action.removeprefix("force_")
         if action == "upload":
             if not self.snapshot.serial or self.snapshot.identity_conflict or self.conflict(
                     self.snapshot.printer.id, self.snapshot.serial):
                 raise RuntimeError("Printer identity must be established before modifying stored files")
-            if not self.snapshot.start_ready:
+            if override is None and not self.snapshot.start_ready:
                 raise RuntimeError("Printer must be ready before uploading an STL")
             path, progress = payload
             name = stl_name(Path(path).name)
@@ -487,7 +512,7 @@ class PrinterWorker:
             return
         if self.snapshot.serial and self.conflict(self.snapshot.printer.id, self.snapshot.serial):
             raise RuntimeError("Printer identity is already registered to another address")
-        commands = validate_action(self.snapshot, action, payload, maintenance)
+        commands = validate_action(self.snapshot, action, payload, maintenance, override=override)
         if action == "start":
             self._update(print_reenabled=False)
         for index, (event, wire_payload) in enumerate(commands):

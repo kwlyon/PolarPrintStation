@@ -28,11 +28,16 @@ class Dispatch:
         return {key: self.start_blockers(job, key) for key in self.snapshots
                 if not job.target or job.target == key}
 
-    def start_blockers(self, job, key):
+    def override_options(self, job):
+        return {key: override for key, view in self.snapshots.items()
+                if (override := view.start_override) is not None
+                and not self.start_blockers(job, key, override=override)}
+
+    def start_blockers(self, job, key, *, override=None):
         view = self.snapshots.get(key)
         if not view:
             return ["Assigned printer is unavailable"]
-        reasons = view.start_blockers(job.filename, job.profile, uploading=bool(job.local_path))
+        reasons = view.start_blockers(job.filename, job.profile, uploading=bool(job.local_path), override=override)
         if job.state != "Queued":
             reasons.append(f"Job is {job.state.lower()}")
         if job.target and job.target != key:
@@ -50,8 +55,10 @@ class Dispatch:
                 reasons.append("Saved STL name does not match the queued filename")
         return reasons
 
-    def begin(self, job, key):
-        reasons = self.start_blockers(job, key)
+    def begin(self, job, key, *, override=None, maintenance=False):
+        if override is not None and not maintenance:
+            raise RuntimeError("Print Anyway requires Maintenance mode")
+        reasons = self.start_blockers(job, key, override=override)
         if reasons:
             raise RuntimeError(". ".join(reasons))
         snapshot = self.snapshots[key]
@@ -62,30 +69,36 @@ class Dispatch:
             # Geometry was checked before queueing. Recheck against this particular bed in
             # the preparation worker before this method is invoked.
         else:
-            validate_action(snapshot, "start", (job.filename, job.profile))
+            validate_action(snapshot, "start", (job.filename, job.profile), maintenance, override=override)
         job = self.store.reserve(job.id, key)
         self.changed()
         if job.local_path:
             revision = snapshot.files_revision
-            self.issue(key, "upload", (path, lambda percent: None), False,
-                       lambda error: self._upload_finished(job, revision, error))
+            self._issue_dispatch(key, "upload", (path, lambda percent: None), override,
+                                 lambda error: self._upload_finished(job, revision, override, error))
         else:
-            self._start(job)
+            self._start(job, override)
 
-    def _upload_finished(self, job, revision, error):
+    def _issue_dispatch(self, key, action, payload, override, done):
+        if override is None:
+            self.issue(key, action, payload, False, done)
+        else:
+            self.issue(key, "force_" + action, (payload, override), True, done)
+
+    def _upload_finished(self, job, revision, override, error):
         current = self.store.job(job.id)
         if not current or current.state != "Uploading":
             return
         if error:
             self._finish(job.id, "Uploading", "Failed", f"Upload could not be verified. {error}")
             return
-        self.waiting[job.id] = (monotonic() + 15, revision)
+        self.waiting[job.id] = (monotonic() + 15, revision, override)
 
-    def _start(self, job):
-        self.waiting[job.id] = (monotonic() + START_CONFIRMATION_SECONDS, None)
+    def _start(self, job, override):
+        self.waiting[job.id] = (monotonic() + START_CONFIRMATION_SECONDS, None, None)
         self.pending_starts[job.assigned] = job.id, float("inf")
-        self.issue(job.assigned, "start", (job.filename, job.profile), False,
-                   lambda error: self._start_finished(job, error))
+        self._issue_dispatch(job.assigned, "start", (job.filename, job.profile), override,
+                             lambda error: self._start_finished(job, error))
         self.notify(f"Start requested for {job.filename}. Waiting for printer telemetry.")
 
     def _start_finished(self, job, error):
@@ -105,7 +118,7 @@ class Dispatch:
         if job and job.state in {"Starting", "Printing", "Needs review"}:
             if not self.store.transition(job.id, job.state, "Stop requested", "Operator requested stop"):
                 raise RuntimeError("Job state changed before the stop request")
-            self.waiting[job.id] = (monotonic() + 22, None)
+            self.waiting[job.id] = (monotonic() + 22, None, None)
             self.changed()
         self.issue(key, "stop", None, False,
                    lambda error: self._stop_finished(job, error))
@@ -144,18 +157,19 @@ class Dispatch:
         job = self.store.occupied(key)
         if not job or job.state == "Needs review":
             return
-        deadline, revision = self.waiting.get(job.id, (float("inf"), None))
+        deadline, revision, override = self.waiting.get(job.id, (float("inf"), None, None))
         state = view.state
         if job.state == "Uploading":
             if revision is not None and view.files_revision > revision and job.filename in view.files:
                 try:
-                    validate_action(view, "start", (job.filename, job.profile))
+                    validate_action(view, "start", (job.filename, job.profile),
+                                    maintenance=override is not None, override=override)
                 except (ValueError, RuntimeError) as error:
                     self._finish(job.id, "Uploading", "Failed", str(error))
                     return
                 if self.store.transition(job.id, "Uploading", "Starting", "STL upload verified"):
                     self.changed()
-                    self._start(self.store.job(job.id))
+                    self._start(self.store.job(job.id), override)
             elif now >= deadline:
                 self._finish(job.id, "Uploading", "Failed", "The uploaded STL did not appear in the printer file list")
             return

@@ -54,6 +54,21 @@ class Bridge(QObject):
     frame = pyqtSignal(str, object, object)
     upload = pyqtSignal(int)
 
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._gate = Lock()
+        self._closed = False
+
+    def send(self, name, *values):
+        # Serialize shutdown against signal lookup and emission by a worker.
+        with self._gate:
+            if not self._closed:
+                getattr(self, name).emit(*values)
+
+    def stop(self):
+        with self._gate:
+            self._closed = True
+
 
 def decode_jpeg(data):
     stream = QBuffer()
@@ -89,10 +104,10 @@ class Window(QMainWindow):
         self.jobs_dir = base / "models"
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="Preparation")
         self.bridge = Bridge(self)
-        self.bridge.state.connect(self._snapshot)
-        self.bridge.future.connect(self._future)
-        self.bridge.frame.connect(self._image)
-        self.bridge.upload.connect(self._upload_progress)
+        self.bridge.state.connect(self._snapshot, Qt.QueuedConnection)
+        self.bridge.future.connect(self._future, Qt.QueuedConnection)
+        self.bridge.frame.connect(self._image, Qt.QueuedConnection)
+        self.bridge.upload.connect(self._upload_progress, Qt.QueuedConnection)
         self.identity_lock = Lock()
         self.identities = {}
         self.views = {}
@@ -313,7 +328,7 @@ class Window(QMainWindow):
                           if self.maintenance else "Enter maintenance")
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Resize and watched is self.dashboard_scroll.viewport():
+        if not self.closing and event.type() == QEvent.Resize and watched is self.dashboard_scroll.viewport():
             self.dashboard_reflow.start(0)
         return super().eventFilter(watched, event)
 
@@ -372,6 +387,8 @@ class Window(QMainWindow):
         self.footer.setText(self.last_notice)
 
     def _upload_progress(self, percent):
+        if self.closing:
+            return
         self.upload_bar.show()
         self.upload_bar.setValue(percent)
 
@@ -380,10 +397,7 @@ class Window(QMainWindow):
             callback(future)
 
     def _relay_future(self, future, callback):
-        try:
-            self.bridge.future.emit(future, callback)
-        except RuntimeError:
-            pass
+        self.bridge.send("future", future, callback)
 
     def background(self, operation, success, description):
         self.activity += 1
@@ -421,7 +435,7 @@ class Window(QMainWindow):
             payload, override = data if action == "force_upload" else (data, None)
             path, progress = payload
             def emit_progress(percent):
-                self.bridge.upload.emit(percent)
+                self.bridge.send("upload", percent)
                 progress(percent)
             data = ((path, emit_progress), override) if action == "force_upload" else (path, emit_progress)
         future = worker.submit(action, data, maintenance)
@@ -474,7 +488,7 @@ class Window(QMainWindow):
                     factory = lambda sim=simulation: sim
                 else:
                     factory = lambda address=record.address: NativeTransport(address)
-                worker = PrinterWorker(record, factory, lambda view, t=token: self.bridge.state.emit(t, view),
+                worker = PrinterWorker(record, factory, lambda view, t=token: self.bridge.send("state", t, view),
                                        self.profile_records, self._serial_conflict, self.demo,
                                        demo_default=record.id in SEEDED_DEMOS)
                 worker.generation_token = token
@@ -543,9 +557,9 @@ class Window(QMainWindow):
         elif key not in self.cameras:
             token = object()
             def received(data):
-                self.bridge.frame.emit(key, token, decode_jpeg(data))
+                self.bridge.send("frame", key, token, decode_jpeg(data))
             camera = Camera(view.printer.address, received,
-                            lambda reason: self.bridge.frame.emit(key, token, reason),
+                            lambda reason: self.bridge.send("frame", key, token, reason),
                             snapshot_fallback=view.adapter.camera_snapshot)
             self.cameras[key] = token, camera
             camera.start()
@@ -695,7 +709,7 @@ class Window(QMainWindow):
         dialog.deleteLater()
 
     def _poll_email(self):
-        if self.email_delivery.poll():
+        if not self.closing and self.email_delivery.poll():
             self._jobs_changed()
 
     def _stored_job_email(self):
@@ -1282,13 +1296,18 @@ class Window(QMainWindow):
         dialog.exec_()
 
     def closeEvent(self, event):
+        if self.closing:
+            event.accept()
+            return
         if self.activity:
             self.notice("Wait for the current background operation to finish before closing.")
             event.ignore()
             return
         self.closing = True
+        self.bridge.stop()
         self.timer.stop()
         self.email_timer.stop()
+        self.dashboard_reflow.stop()
         for key in list(self.views):
             self._retire_printer(key)
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -1350,6 +1369,7 @@ def run_station(app, data, args, network):
             logger.exception("Unable to start PolarPrintStation")
             QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))
             return 2
+        window.setAttribute(Qt.WA_DeleteOnClose)
         window.show()
         return app.exec_()
     finally:

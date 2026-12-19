@@ -10,6 +10,8 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
+from qt_test_support import dispose_widget, gui_application
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
@@ -22,14 +24,54 @@ class GuiTest(unittest.TestCase):
             window.mode.click()
         self.assertTrue(window.maintenance)
 
+    def test_window_shutdown_discards_queued_and_late_worker_signals(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import get_ident
+        from unittest.mock import Mock
+
+        from PyQt5.QtCore import Qt
+        from polarprintstation.app import Window
+
+        application = gui_application()
+        with TemporaryDirectory() as directory:
+            window = Window(Path(directory), IPv4Network("192.168.10.0/24"), True, None)
+            try:
+                window.show()
+                window.dashboard_reflow.start(0)
+                callback = Mock()
+                window._relay_future(Future(), callback)
+                self.assertTrue(window.close())
+                self.assertFalse(window.dashboard_reflow.isActive())
+                application.processEvents()
+                callback.assert_not_called()
+
+                emitted = Mock()
+                bridge = window.bridge
+                bridge.future.connect(emitted, Qt.DirectConnection)
+                destroyed_on = []
+                owner = get_ident()
+                window.destroyed.connect(lambda: destroyed_on.append(get_ident()))
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    worker.submit(window._relay_future, Future(), callback).result(timeout=3)
+                    emitted.assert_not_called()
+                    dispose_widget(window)
+                    self.assertEqual(destroyed_on, [owner])
+                    worker.submit(bridge.send, "future", Future(), callback).result(timeout=3)
+                    emitted.assert_not_called()
+                for thread in window.retired:
+                    thread.join(timeout=3)
+                    self.assertFalse(thread.is_alive(), thread.name)
+            finally:
+                dispose_widget(window)
+
     def test_maintenance_password_setup_change_and_master_login(self):
         from PyQt5.QtCore import QLockFile
-        from PyQt5.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
+        from PyQt5.QtWidgets import QInputDialog, QLineEdit, QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.maintenance_password import PASSWORD_FLAG
         from polarprintstation.storage import Store
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -73,9 +115,8 @@ class GuiTest(unittest.TestCase):
                 self.assertTrue(window.maintenance)
                 self.assertNotEqual(window.store.get_flag(PASSWORD_FLAG), original)
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
             stored = Store(path / "station.sqlite3")
             try:
                 self.assertNotIn("new password", stored.get_flag(PASSWORD_FLAG))
@@ -84,11 +125,11 @@ class GuiTest(unittest.TestCase):
 
     def test_native_web_controls_only_open_in_live_maintenance(self):
         from PyQt5.QtCore import QLockFile
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.printers import Printer, Snapshot
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -124,16 +165,15 @@ class GuiTest(unittest.TestCase):
                     window._detail_request("web_control")
                     open_url.assert_not_called()
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
 
     def test_queue_permanent_deletion_is_maintenance_only_and_refreshes_rows(self):
         from PyQt5.QtCore import QItemSelectionModel, QLockFile
-        from PyQt5.QtWidgets import QApplication, QInputDialog, QMessageBox
+        from PyQt5.QtWidgets import QInputDialog, QMessageBox
         from polarprintstation.app import Window
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -192,19 +232,18 @@ class GuiTest(unittest.TestCase):
                 self.assertTrue(window.delete_selected.isHidden())
                 self.assertTrue(window.delete_finished.isHidden())
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
 
     def test_legacy_commissioning_keeps_draft_across_status_reconnect(self):
         from dataclasses import replace
-        from PyQt5.QtWidgets import QApplication, QDialog
+        from PyQt5.QtWidgets import QDialog
         from polarprintstation.commission_dialog import CommissionDialog
         from polarprintstation.commissioning import verified_commissioning
         from polarprintstation.printers import Printer, Snapshot
         from polarprintstation.protocol import Telemetry
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         printer = Printer("legacy", "Polar4", "192.168.10.104", "P3D01032")
         status = Telemetry.parse({"status": 0, "progress": "", "stl": None})
         original = Snapshot(printer, online=True, serial=printer.serial, firmware="1.4.01",
@@ -249,17 +288,16 @@ class GuiTest(unittest.TestCase):
             self.assertEqual(approved[0]["controls"], [])
             self.assertIsNone(approved[0]["max_temperature_c"])
         finally:
-            dialog.close()
-            application.processEvents()
+            dispose_widget(dialog)
 
     def test_update_helper_requires_printer_confirmation_and_restarts(self):
         from PyQt5.QtCore import QProcess
         from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         from polarprintstation.update_helper import UpdateWindow
         from polarprintstation.updates import GUI_PROMPT, UpdateContext
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             root = Path(directory)
             fixture = root / "updater.py"
@@ -298,17 +336,16 @@ class GuiTest(unittest.TestCase):
                     self.assertIn(outcome, (root / "update.log").read_text(encoding="utf-8"))
                     if choice == QMessageBox.Cancel:
                         self.assertTrue(window.isVisible())
-                    window.close()
-                    application.processEvents()
+                    dispose_widget(window)
 
     def test_update_button_keeps_station_open_until_an_idle_operator_approves(self):
         from PyQt5.QtCore import QLockFile
         from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.updates import UpdateCandidate, UpdateContext
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -350,19 +387,18 @@ class GuiTest(unittest.TestCase):
                     check.assert_called_once_with(path, "a" * 40)
                     handoff.assert_called_once_with(candidate)
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
 
     def test_commission_new_simulator_from_manage_printers_and_edit_it(self):
         from PyQt5.QtCore import QLockFile, Qt
         from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton, QTableWidget
+        from PyQt5.QtWidgets import QDialog, QMessageBox, QPushButton, QTableWidget
         from polarprintstation.app import Window
         from polarprintstation.commission_dialog import CommissionDialog
         from polarprintstation.widgets import PrinterEditor
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
 
         def wait_until(predicate):
             for _ in range(40):
@@ -443,19 +479,18 @@ class GuiTest(unittest.TestCase):
                 self.assertEqual(window.views[seen[0]].commissioning, view.commissioning)
                 self.assertTrue((path / "commissioned.json").is_file())
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
 
     def test_print_anyway_requires_maintenance_and_confirmation(self):
         from PyQt5.QtCore import QLockFile
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.commissioning import Commissioning
         from polarprintstation.printers import Printer, Snapshot
         from polarprintstation.protocol import Telemetry
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
         with TemporaryDirectory() as directory:
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -501,18 +536,17 @@ class GuiTest(unittest.TestCase):
                     self.assertEqual(begin.call_args.kwargs["override"][1], (0, "standby"))
                     self.assertTrue(begin.call_args.kwargs["maintenance"])
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()
 
     def test_dashboard_detail_and_queue_in_demo(self):
         from PyQt5.QtCore import QLockFile
         from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         from polarprintstation.app import Window
         from polarprintstation.mesh import Mesh, write_stl
 
-        application = QApplication.instance() or QApplication([])
+        gui_application()
 
         def wait_until(predicate, failure):
             deadline = monotonic() + 4
@@ -579,6 +613,5 @@ class GuiTest(unittest.TestCase):
                     self.assertEqual(explain.call_args.args[-1], "Select a queued job to start.")
                     dispatch.assert_not_called()
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()

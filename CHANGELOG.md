@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5+pi.2
+
+- Make offscreen Qt test shutdown deterministic and prevent retired workers from sending signals to closed windows.
+- Enable faulthandler in the transactional test gate and exercise the reported test order on native ARM64.
+
 ## 0.4.5+pi.1
 
 - Add opt-in pickup emails after verified print completion, with a persistent outbox and a private Maintenance console.

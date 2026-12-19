@@ -1,5 +1,9 @@
 # Project status
 
+## Raspberry Pi ARM64 v0.4.5 r2
+
+The physical station rejected r1 when Qt segfaulted during the offscreen GUI suite. The [investigation log](docs/PI_QT_UPDATE_INVESTIGATION.md) records the baseline, confirmed lifetime defects, and on-device diagnostics. The replacement shares one test QApplication, disposes widgets on the GUI thread, and closes the worker signal bridge before destroying the window. Next, verify native ARM64 and retry on the physical station.
+
 ## Raspberry Pi ARM64 v0.4.5 r1
 
 Optional pickup email uses the existing verified print completion transition and a transactional SQLite outbox. Microsoft Graph client credentials are kept outside the station data and update backups. The email console requires the local email administration password. See the [Pi email setup guide](docs/EMAIL_NOTIFICATIONS.md) for UARK IT approval, setup, testing and retention.

@@ -26,6 +26,7 @@ from polarprintstation.mail_transport import (
 from polarprintstation.notifications import Delivery
 from polarprintstation.storage import Store
 from test_debian_maintenance import maintenance
+from qt_test_support import dispose_widget, styled_application
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ADDRESS = "student@school.example"
@@ -258,25 +259,13 @@ class EmailGuiTest(unittest.TestCase):
             self.assertEqual(store.outbox.job_states()[job.id], "Pending")
 
     def test_compact_opt_in_and_maintenance_authorization(self):
-        from PyQt5.QtCore import QLockFile, QPoint
-        from PyQt5.QtGui import QFont, QFontDatabase
-        from PyQt5.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPushButton, QScrollArea, QTabWidget
+        from PyQt5.QtCore import QLockFile, QPoint, QTimer
+        from PyQt5.QtWidgets import QDialog, QInputDialog, QMessageBox, QPushButton, QScrollArea, QTabWidget
         from polarprintstation.app import Window
         from polarprintstation.email_ui import EmailSettingsDialog
         from polarprintstation.maintenance_password import MASTER_PASSWORD, PASSWORD_FLAG, encode_password
         from polarprintstation.mesh import Mesh
-        from polarprintstation.widgets import STYLE
-
-        application = QApplication.instance() or QApplication([])
-        self.addCleanup(application.setStyleSheet, application.styleSheet())
-        self.addCleanup(application.setFont, application.font())
-        if os.name == "nt" and not QFontDatabase().families():
-            identifier = QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"))
-            if identifier >= 0:
-                self.addCleanup(QFontDatabase.removeApplicationFont, identifier)
-            application.setFont(QFont("Segoe UI"))
-        application.setStyle("Fusion")
-        application.setStyleSheet(STYLE)
+        application = styled_application(self)
         with TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CONFIG_HOME=directory):
             path = Path(directory)
             lock = QLockFile(str(path / "test.lock"))
@@ -305,6 +294,8 @@ class EmailGuiTest(unittest.TestCase):
                                 if control.text() == "Send Test Email")
                     self.assertTrue(test.isVisible())
                     self.assertTrue(dialog.rect().contains(test.mapTo(dialog, QPoint())))
+                    dialog.reject()
+                    self.assertFalse(dialog.findChild(QTimer).isActive())
                     return QDialog.Rejected
 
                 with patch.object(EmailSettingsDialog, "exec_", inspect_console):
@@ -346,6 +337,5 @@ class EmailGuiTest(unittest.TestCase):
                 self.assertNotIn(ADDRESS, window.table.item(0, 6).toolTip())
                 self.assertEqual(opt_in.address.text(), "")
             finally:
-                window.close()
+                dispose_widget(window)
                 lock.unlock()
-                application.processEvents()

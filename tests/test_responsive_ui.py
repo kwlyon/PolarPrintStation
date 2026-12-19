@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from qt_test_support import dispose_widget, styled_application
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
@@ -15,25 +17,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 class ResponsiveUiTest(unittest.TestCase):
     def setUp(self):
         from PyQt5.QtCore import QLockFile
-        from PyQt5.QtGui import QFont, QFontDatabase, QImage
-        from PyQt5.QtWidgets import QApplication
+        from PyQt5.QtGui import QImage
         from polarprintstation.app import Window
-        from polarprintstation.widgets import STYLE
 
-        self.application = QApplication.instance() or QApplication([])
-        self.addCleanup(self.application.setStyleSheet, self.application.styleSheet())
-        self.addCleanup(self.application.setFont, self.application.font())
-        if os.name == "nt" and not QFontDatabase().families():
-            # The Windows offscreen plugin can start without system fonts.
-            fonts = Path(os.environ["WINDIR"]) / "Fonts"
-            identifiers = [QFontDatabase.addApplicationFont(str(fonts / name))
-                           for name in ("segoeui.ttf", "segoeuib.ttf")]
-            for identifier in identifiers:
-                if identifier >= 0:
-                    self.addCleanup(QFontDatabase.removeApplicationFont, identifier)
-            self.application.setFont(QFont("Segoe UI"))
-        self.application.setStyle("Fusion")
-        self.application.setStyleSheet(STYLE)
+        self.application = styled_application(self)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         path = Path(directory.name)
@@ -59,8 +46,7 @@ class ResponsiveUiTest(unittest.TestCase):
         window._sync_printers(window.store.printers())
 
     def close_window(self):
-        self.window.close()
-        self.application.processEvents()
+        dispose_widget(self.window)
 
     def settle(self):
         for _ in range(4):

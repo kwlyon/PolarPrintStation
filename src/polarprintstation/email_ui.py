@@ -162,6 +162,7 @@ class EmailSettingsDialog(QDialog):
         self.refresh()
         timer = QTimer(self)
         timer.timeout.connect(self.refresh)
+        self.finished.connect(timer.stop)
         timer.start(1500)
 
     @staticmethod

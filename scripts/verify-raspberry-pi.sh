@@ -62,6 +62,21 @@ test -f "$HOME/.local/share/applications/org.polarprintstation.desktop"
 test -x "$HOME/Shop Desktop/org.polarprintstation.desktop"
 command -v CuraEngine
 
+"$python" - <<'PY'
+from platform import machine
+from PyQt5.QtCore import PYQT_VERSION_STR, qVersion
+from PyQt5.QtWidgets import QApplication
+
+app = QApplication(["qt-runtime-probe", "-style", "Fusion"])
+print(f"Qt regression runtime: {machine()}, PyQt {PYQT_VERSION_STR}, Qt {qVersion()}, {app.platformName()}")
+PY
+
+# Run the reported GUI case alone, in discovery order, and in a fresh full process.
+# The installer above and the transactional update below also run full discovery.
+PYTHONPATH=tests "$python" -X faulthandler -m unittest -v test_gui.GuiTest.test_dashboard_detail_and_queue_in_demo
+PYTHONPATH=tests "$python" -X faulthandler -m unittest -v test_email_notifications test_gui
+"$python" -X faulthandler -m unittest discover -s tests -v
+
 # Exercise the installed raster GUI in demo mode.
 code=0
 timeout 6s .venv/bin/polarprintstation --demo --data-dir "$data" || code=$?

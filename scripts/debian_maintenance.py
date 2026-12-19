@@ -303,7 +303,7 @@ def build_release(release, revision, wheelhouse, backup):
         command(python, "-m", "pip", "install", *flags, source, "packaging", env=env, timeout=900)
         command(python, source / "scripts/check_dependencies.py", env=env, timeout=120)
         command(python, "-c", "import PyQt5.QtWidgets, requests, socketio, engineio", env=env, timeout=30)
-        command(python, "-m", "unittest", "discover", "-s", source / "tests", "-v",
+        command(python, "-X", "faulthandler", "-m", "unittest", "discover", "-s", source / "tests", "-v",
                 cwd=source, env=env, timeout=240)
         samples = []
         for relative in DATABASES:

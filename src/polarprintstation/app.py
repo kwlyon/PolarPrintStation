@@ -326,9 +326,12 @@ class Window(QMainWindow):
         chrome = max(card.sizeHint().height() - card.feed.minimumHeight() for card in self.cards.values())
         rows = min(2, (len(self.cards) + columns - 1) // columns)
         margins = self.grid.contentsMargins()
-        card_height = (space.height() - margins.top() - margins.bottom() - (rows - 1) * gap) // rows
+        # Leave room for Qt style metrics and layout rounding across desktop environments.
+        vertical_headroom = 16
+        available_height = space.height() - margins.top() - margins.bottom() - vertical_headroom
+        card_height = (available_height - (rows - 1) * gap) // rows
         card_width = (space.width() - (columns - 1) * gap) // columns
-        preview_height = max(76, min(120, card_height - chrome, card_width * 3 // 8))
+        preview_height = max(64, min(120, card_height - chrome, card_width * 3 // 8))
         for card in self.cards.values():
             card.feed.setFixedHeight(preview_height)
 

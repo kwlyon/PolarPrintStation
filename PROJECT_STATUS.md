@@ -1,5 +1,13 @@
 # Project status
 
+## Raspberry Pi ARM64 v0.4.4 r4
+
+The on-device r3 test reported 3 px of vertical overflow for four cards with a 1008 × 700 client area. The layout now budgets 16 px of vertical headroom and can reduce the camera preview height from 76 px to 64 px when needed. The 1024 × 768 and 1008 × 700 zero-scrollbar checks are unchanged. An additional test simulates taller controls and checks for clearance below the last card.
+
+With `QT_QPA_PLATFORM=offscreen` on Windows, `python -m unittest discover -s tests -q` ran 78 tests with 75 passes and three platform-dependent skips. Next, verify the native ARM64 workflow and retry through Check for Updates on the physical station.
+
+The failed Pi update log contains GTK drawable and pixmap warnings during two GUI tests that use the default Qt style. Both pass, and the responsive geometry failure appears separately. A possible cause is an inherited GTK style or platform theme interacting with Qt's offscreen backend. To confirm on the Pi, compare the offscreen `test_gui.py` run with `QT_DEBUG_PLUGINS=1` against a second run that unsets `QT_QPA_PLATFORMTHEME` and sets `QT_STYLE_OVERRIDE=Fusion` for that command.
+
 ## Raspberry Pi ARM64 v0.4.4 r3
 
 The dashboard reflows to two columns on the shop's 1024 × 768 display and adjusts card spacing and camera height to fit the viewport. Long card labels retain their full text in tooltips. The sidebar and queue action rows compact on narrower windows. The Pi in-app updater still checks the configured `origin/pi-arm64` branch and uses the existing install, backup and rollback procedures.

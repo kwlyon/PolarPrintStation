@@ -3,7 +3,8 @@
 - [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
 - [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.
 - [x] Reflow the Pi dashboard and verify compact Qt screens and dialogs in offscreen tests.
-- [ ] Verify the Pi r3 release through Check for Updates on the physical station and confirm four visible camera cards at 1024 × 768.
+- [x] Add dashboard headroom and reproduce the r3 overflow with taller controls.
+- [ ] Verify the Pi r4 release through Check for Updates on the physical station and confirm four visible camera cards at 1024 × 768.
 - [ ] Verify display, login launch, printer Ethernet and DHCP, and one supervised print on the physical Raspberry Pi 4.
 
 - [x] M0. Initialize local Git and preserve reference evidence and requirements.

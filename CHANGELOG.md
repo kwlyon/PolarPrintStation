@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4+pi.4
+
+- Reserve vertical space for Qt layout rounding and let camera previews shrink slightly further so four printer cards fit on the Raspberry Pi desktop.
+
 ## 0.4.4+pi.3
 
 - On the Raspberry Pi channel, four printer cards fit in two rows at 1024 × 768. The dashboard adjusts while resizing, keeps camera images proportional, and scrolls when the available space cannot fit every card.

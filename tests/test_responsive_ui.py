@@ -110,6 +110,28 @@ class ResponsiveUiTest(unittest.TestCase):
         self.assertLess(original_cards[0].feed.height(), large_preview)
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
 
+    def test_compact_dashboard_keeps_headroom_when_controls_are_taller(self):
+        window = self.window
+        self.show_at(1008, 700)
+        scroll = window.dashboard_scroll
+        cards = tuple(window.cards.values())
+        grid = window.grid
+        margins = grid.contentsMargins()
+        viewport_height = scroll.maximumViewportSize().height()
+        row_height = (viewport_height - margins.top() - margins.bottom() - grid.spacing()) // 2
+        card_chrome = max(card.sizeHint().height() - card.feed.height() for card in cards)
+        # Model a desktop theme where the previous 76 px preview floor just overflows.
+        extra_height = max(0, row_height - card_chrome - 74)
+        for card in cards:
+            card.progress.setFixedHeight(card.progress.height() + extra_height)
+        self.show_at(1008, 701)
+        self.show_at(1008, 700)
+
+        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        last_card = cards[-1]
+        self.assert_contained(last_card, scroll.viewport())
+        self.assertGreaterEqual(viewport_height - last_card.geometry().bottom() - 1, 10)
+
     def test_extra_printers_can_be_reached_by_vertical_scrolling(self):
         window = self.window
         self.show_at(1008, 700)

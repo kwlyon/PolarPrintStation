@@ -161,6 +161,7 @@ class Preparation(QWidget):
         body.addLayout(left, 6)
         settings = QWidget()
         form = QFormLayout(settings)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         form.addRow(button("Import STL or OBJ", self.open_model, "primary"))
         form.addRow(label("Onboard slicing", "heading"))
         form.addRow("Target printer", self.printer)
@@ -180,7 +181,9 @@ class Preparation(QWidget):
         form.addRow(button("Update model preview", self.refresh_preview))
         form.addRow(button("Add onboard job to queue", self.stage_model, "primary"))
         form.addRow(label("Offline G-code export", "heading"))
-        form.addRow(label("Uses the settings below. Output stays on this workstation.", "subtle"))
+        export_note = label("Uses the settings below. Output stays on this workstation.", "subtle")
+        export_note.setWordWrap(True)
+        form.addRow(export_note)
         for title, field in (("CuraEngine command", self.cura), ("Machine definition", self.definition),
                              ("Extruder definition", self.extruder),
                              ("Material preset", self.material), ("Layer height (mm)", self.layer),

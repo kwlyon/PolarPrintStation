@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4+pi.3
+
+- On the Raspberry Pi channel, four printer cards fit in two rows at 1024 × 768. The dashboard adjusts while resizing, keeps camera images proportional, and scrolls when the available space cannot fit every card.
+- Compact the sidebar and print queue controls and let the model preparation settings wrap within their panel.
+
 ## 0.4.4
 
 - Accept both status-0 idle variants for a printer commissioned with either blank progress or `Idle`. This fixes Polar3's queue error without editing its commissioning record.

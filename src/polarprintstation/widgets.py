@@ -103,6 +103,38 @@ class Feed(QLabel):
         self._scale()
 
 
+class CardLabel(QLabel):
+    """Keep long printer-supplied text from setting a grid column's minimum width."""
+
+    def __init__(self, text="", style=None):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        if style:
+            self.setObjectName(style)
+        self.setText(text)
+
+    def setText(self, text):
+        super().setText(text)
+        self._update_tooltip()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_tooltip()
+
+    def _update_tooltip(self):
+        text = self.text()
+        visible = self.fontMetrics().elidedText(text, Qt.ElideRight, self.contentsRect().width())
+        self.setToolTip(text if visible != text else "")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().windowText().color())
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, rect.width())
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine, text)
+
+
 class TemperaturePlot(QWidget):
     def __init__(self):
         super().__init__()
@@ -153,21 +185,23 @@ class PrinterCard(QFrame):
         super().__init__()
         self.setObjectName("card")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        self.title = label(printer.name, "heading")
-        self.identity = label(printer.address, "subtle")
-        self.state = label()
-        self.feed = Feed(118)
-        self.measurements = label()
-        self.measurements.setWordWrap(True)
-        self.activity = label()
-        self.activity.setWordWrap(True)
+        self.title = CardLabel(printer.name, "heading")
+        self.identity = CardLabel(printer.address, "subtle")
+        self.state = CardLabel()
+        self.feed = Feed()
+        self.measurements = CardLabel()
+        self.activity = CardLabel()
         self.progress = QProgressBar()
         for widget in (self.title, self.identity, self.state, self.feed,
                        self.measurements, self.activity, self.progress):
             layout.addWidget(widget)
         self.feed.setFixedHeight(120)
         layout.addWidget(button("Open printer", lambda: open_detail(printer.id), "primary"))
+
+    def set_compact(self, compact):
+        margin = 9 if compact else 14
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        self.layout().setSpacing(4 if compact else -1)
 
     def render(self, view, image, caption):
         self.title.setText(view.printer.name + (" · SIM" if view.simulated else ""))
@@ -204,13 +238,17 @@ class Detail(QWidget):
         layout = QVBoxLayout(self)
         self.title = label("", "title")
         self.banner = label("", "subtle")
+        self.title.setWordWrap(True)
+        self.banner.setWordWrap(True)
         layout.addWidget(self.title)
         layout.addWidget(self.banner)
         content = QHBoxLayout()
         left = QVBoxLayout()
         self.feed = Feed(175)
         left.addWidget(self.feed, 3)
-        left.addWidget(label("Temperature history  ·  Extruder (teal)  /  Target (amber)", "subtle"))
+        legend = label("Temperature history  ·  Extruder (teal)  /  Target (amber)", "subtle")
+        legend.setWordWrap(True)
+        left.addWidget(legend)
         self.plot = TemperaturePlot()
         left.addWidget(self.plot, 1)
         content.addLayout(left, 6)

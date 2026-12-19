@@ -1,5 +1,11 @@
 # Project status
 
+## Raspberry Pi ARM64 v0.4.4 r3
+
+The dashboard reflows to two columns on the shop's 1024 × 768 display and adjusts card spacing and camera height to fit the viewport. Long card labels retain their full text in tooltips. The sidebar and queue action rows compact on narrower windows. The Pi in-app updater still checks the configured `origin/pi-arm64` branch and uses the existing install, backup and rollback procedures.
+
+On Windows with `QT_QPA_PLATFORM=offscreen`, `python -m unittest discover -s tests -q` ran 77 tests with 74 passes and three platform-dependent skips. The new tests check four simultaneous camera cards at 1024 × 768, a smaller client area for desktop panels and window decorations, two larger resolutions, and vertical overflow with a fifth printer. They also exercise navigation, queue controls, model preparation, printer details, and the Manage Printers, Printer Settings and Commission Printer dialogs. Next, check native ARM64 CI and verify the display on the installed Pi.
+
 ## Raspberry Pi ARM64 v0.4.4 r2
 
 On Raspberry Pi OS, the r1 install completed dependency installation but stopped when pip checked unrelated inherited system distributions such as apt-listchanges and types packages. The Pi deployment now validates the complete reachable installed PolarPrintStation dependency graph and retains the full offscreen test gate. The installer also provisions the executable desktop shortcut, in addition to the menu and XDG autostart entries.

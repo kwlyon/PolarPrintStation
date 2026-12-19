@@ -15,12 +15,12 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, QLockFile, QSize, Qt, QTimer, QUrl, QObject, pyqtSignal
+from PyQt5.QtCore import QByteArray, QBuffer, QEvent, QIODevice, QLockFile, QSize, Qt, QTimer, QUrl, QObject, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QImageReader
 from PyQt5.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QScrollArea, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
+    QPlainTextEdit, QProgressBar, QScrollArea, QSpacerItem, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
 )
 
 from .cameras import Camera
@@ -135,39 +135,40 @@ class Window(QMainWindow):
         main = QHBoxLayout(root)
         main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(0)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(192)
-        navigation = QVBoxLayout(rail)
-        navigation.setContentsMargins(14, 22, 14, 18)
-        navigation.addWidget(label("PolarPrintStation", "heading"))
-        navigation.addWidget(label("Physics Electronics Shop", "subtle"))
-        navigation.addSpacing(24)
+        self.rail = QFrame()
+        self.rail.setObjectName("rail")
+        self.navigation = QVBoxLayout(self.rail)
+        self.station_name = label("PolarPrintStation", "heading")
+        self.navigation.addWidget(self.station_name)
+        subtitle = label("Physics Electronics Shop", "subtle")
+        subtitle.setWordWrap(True)
+        self.navigation.addWidget(subtitle)
+        self.navigation_gap = QSpacerItem(0, 24)
+        self.navigation.addItem(self.navigation_gap)
         self.nav = {}
         for index, title in enumerate(("Printers", "Model preparation", "Print queue")):
             widget = button(title, lambda checked=False, i=index: self._show(i), "nav")
             widget.setCheckable(True)
-            navigation.addWidget(widget)
+            self.navigation.addWidget(widget)
             self.nav[index] = widget
-        navigation.addStretch()
+        self.navigation.addStretch()
         self.mode = button("Enter maintenance", self._toggle_mode)
-        navigation.addWidget(self.mode)
+        self.navigation.addWidget(self.mode)
         self.change_password = button("Change password", self._change_password)
         self.change_password.hide()
-        navigation.addWidget(self.change_password)
+        self.navigation.addWidget(self.change_password)
         self.update_check = button("Check for Updates", self._check_for_updates)
         self.update_check.hide()
-        navigation.addWidget(self.update_check)
-        navigation.addWidget(button("About", self._about))
+        self.navigation.addWidget(self.update_check)
+        self.navigation.addWidget(button("About", self._about))
         if self.demo:
-            navigation.addWidget(label("Simulation active", "banner"))
-        main.addWidget(rail)
-        body = QVBoxLayout()
-        body.setContentsMargins(19, 16, 19, 12)
+            self.navigation.addWidget(label("Simulation active", "banner"))
+        main.addWidget(self.rail)
+        self.body = QVBoxLayout()
         self.stack = QStackedWidget()
-        body.addWidget(self.stack, 1)
+        self.body.addWidget(self.stack, 1)
         dashboard = QWidget()
-        layout = QVBoxLayout(dashboard)
+        self.dashboard_layout = QVBoxLayout(dashboard)
         top = QHBoxLayout()
         top.addWidget(label("Printers", "title"))
         top.addStretch()
@@ -175,18 +176,21 @@ class Window(QMainWindow):
         self.manage.hide()
         top.addWidget(self.manage)
         top.addWidget(button("Show queue", lambda: self._show(2)))
-        layout.addLayout(top)
+        self.dashboard_layout.addLayout(top)
         self.overview = label("", "subtle")
-        layout.addWidget(self.overview)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        self.dashboard_layout.addWidget(self.overview)
+        self.dashboard_scroll = QScrollArea()
+        self.dashboard_scroll.setWidgetResizable(True)
         container = QWidget()
         self.grid = QGridLayout(container)
         self.grid.setAlignment(Qt.AlignTop)
-        self.grid.setContentsMargins(0, 4, 0, 2)
-        self.grid.setSpacing(12)
-        scroll.setWidget(container)
-        layout.addWidget(scroll, 1)
+        self.dashboard_scroll.setWidget(container)
+        self.dashboard_layout.addWidget(self.dashboard_scroll, 1)
+        self.dashboard_reflow = QTimer(self)
+        self.dashboard_reflow.setSingleShot(True)
+        self.dashboard_reflow.timeout.connect(self._fit_dashboard)
+        self.dashboard_scroll.viewport().installEventFilter(self)
+        self.dashboard_columns = 0
         self.stack.addWidget(dashboard)
         self.prep = Preparation(self.jobs_dir, self.background, self._add_staged, self.notice,
                                 self._commission_printer)
@@ -209,7 +213,7 @@ class Window(QMainWindow):
         self.table.currentItemChanged.connect(self._queue_control_states)
         self.table.itemSelectionChanged.connect(self._queue_control_states)
         queue_layout.addWidget(self.table)
-        controls = QHBoxLayout()
+        self.queue_controls = QGridLayout()
         self.queue_buttons = {}
         for title, callback, style in (
                 ("Confirm plate & start", self._start_job, "primary"),
@@ -220,12 +224,9 @@ class Window(QMainWindow):
                 ("Reconcile", self._reconcile, None)):
             control = button(title, callback, style)
             self.queue_buttons[title] = control
-            controls.addWidget(control)
         self.queue_commission = button("Commission Printer", self._commission_queue_printer)
         self.queue_commission.hide()
-        controls.addWidget(self.queue_commission)
-        controls.addStretch()
-        queue_layout.addLayout(controls)
+        queue_layout.addLayout(self.queue_controls)
         removal = QHBoxLayout()
         self.delete_selected = button("Delete Permanently", self._delete_queue_jobs, "stop")
         self.delete_finished = button("Clear Finished Jobs", lambda: self._delete_queue_jobs(finished=True))
@@ -264,9 +265,72 @@ class Window(QMainWindow):
         self.upload_bar.setFixedWidth(150)
         self.upload_bar.hide()
         footer.addWidget(self.upload_bar)
-        body.addLayout(footer)
-        main.addLayout(body, 1)
+        self.body.addLayout(footer)
+        main.addLayout(self.body, 1)
+        self.compact_window = None
+        self._fit_window()
         self._show(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "compact_window"):
+            self._fit_window()
+
+    def _fit_window(self):
+        compact = self.width() < 1120
+        if compact == self.compact_window:
+            return
+        self.compact_window = compact
+        self.rail.setFixedWidth(172 if compact else 192)
+        self.navigation.setContentsMargins(*((7, 14, 7, 12) if compact else (14, 22, 14, 18)))
+        self.navigation_gap.changeSize(0, 12 if compact else 24)
+        self.navigation.invalidate()
+        self.station_name.setStyleSheet("font-size: 17px;" if compact else "")
+        self.body.setContentsMargins(*((8, 8, 8, 8) if compact else (19, 16, 19, 12)))
+        margin = 4 if compact else 9
+        self.dashboard_layout.setContentsMargins(margin, margin, margin, margin)
+        self.dashboard_layout.setSpacing(4 if compact else -1)
+        columns = 4 if compact else len(self.queue_buttons) + 1
+        for index, control in enumerate((*self.queue_buttons.values(), self.queue_commission)):
+            self.queue_controls.removeWidget(control)
+            self.queue_controls.addWidget(control, index // columns, index % columns)
+        self.queue_controls.setAlignment(Qt.AlignLeft)
+        self._mode_label()
+
+    def _mode_label(self):
+        self.mode.setText(("Student mode" if self.compact_window else "Return to student mode")
+                          if self.maintenance else "Enter maintenance")
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize and watched is self.dashboard_scroll.viewport():
+            self.dashboard_reflow.start(0)
+        return super().eventFilter(watched, event)
+
+    def _fit_dashboard(self):
+        if not self.cards:
+            return
+        # Use the viewport before scrollbars so an overflow bar cannot change the column count.
+        space = self.dashboard_scroll.maximumViewportSize()
+        compact = space.width() < 924 or space.height() < 670
+        gap = 6 if compact else 12
+        columns = min(3, len(self.cards), max(1, (space.width() + gap) // (300 + gap)))
+        if columns != self.dashboard_columns:
+            self.dashboard_columns = columns
+            for index, card in enumerate(self.cards.values()):
+                self.grid.removeWidget(card)
+                self.grid.addWidget(card, index // columns, index % columns)
+        self.grid.setContentsMargins(0, 2 if compact else 4, 0, 2)
+        self.grid.setSpacing(gap)
+        for card in self.cards.values():
+            card.set_compact(compact)
+        chrome = max(card.sizeHint().height() - card.feed.minimumHeight() for card in self.cards.values())
+        rows = min(2, (len(self.cards) + columns - 1) // columns)
+        margins = self.grid.contentsMargins()
+        card_height = (space.height() - margins.top() - margins.bottom() - (rows - 1) * gap) // rows
+        card_width = (space.width() - (columns - 1) * gap) // columns
+        preview_height = max(76, min(120, card_height - chrome, card_width * 3 // 8))
+        for card in self.cards.values():
+            card.feed.setFixedHeight(preview_height)
 
     def _show(self, index):
         if index == 1:
@@ -404,10 +468,11 @@ class Window(QMainWindow):
             self.grid.removeWidget(card)
             card.deleteLater()
         self.cards.clear()
-        for index, record in enumerate(records):
+        for record in records:
             widget = PrinterCard(record, self._open_printer)
             self.cards[record.id] = widget
-            self.grid.addWidget(widget, index // 3, index % 3)
+        self.dashboard_columns = 0
+        self._fit_dashboard()
         if self.current not in self.views:
             self.current = None
             if self.stack.currentIndex() == 3:
@@ -569,7 +634,7 @@ class Window(QMainWindow):
                     QMessageBox.warning(self, "Enter maintenance", "Incorrect Maintenance password.")
                     return
         self.maintenance = not self.maintenance
-        self.mode.setText("Return to student mode" if self.maintenance else "Enter maintenance")
+        self._mode_label()
         self.manage.setVisible(self.maintenance)
         self.change_password.setVisible(self.maintenance)
         self.update_check.setVisible(self.maintenance and self.updates is not None)

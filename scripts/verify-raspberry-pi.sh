@@ -6,7 +6,7 @@ test "$(dpkg --print-architecture)" = arm64
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates git sudo python3
+apt-get install -y --no-install-recommends ca-certificates fonts-dejavu-core git sudo python3
 useradd -m station
 printf 'station ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/station-ci
 chmod 0440 /etc/sudoers.d/station-ci

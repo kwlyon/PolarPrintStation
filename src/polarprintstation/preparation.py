@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .mesh import read_mesh, staged_name, write_stl
+from .email_ui import EmailOptIn
 from .protocol import NATIVE_PROFILES
 from .slicing import SliceSettings, run_cura
 from .widgets import button, duration, label
@@ -179,6 +180,9 @@ class Preparation(QWidget):
             form.addRow(f"Offset {axis} (mm)", offset)
         form.addRow(self.center)
         form.addRow(button("Update model preview", self.refresh_preview))
+        self.email = EmailOptIn()
+        self.email.hide()
+        form.addRow(self.email)
         form.addRow(button("Add onboard job to queue", self.stage_model, "primary"))
         form.addRow(label("Offline G-code export", "heading"))
         export_note = label("Uses the settings below. Output stays on this workstation.", "subtle")
@@ -308,6 +312,12 @@ class Preparation(QWidget):
         if not self.profile.currentText():
             self.notify("Select a printer with a commissioned onboard profile to queue this model")
             return
+        try:
+            recipient = self.email.recipient() if not self.email.isHidden() else None
+        except ValueError as error:
+            self.notify(str(error))
+            self.email.address.setFocus()
+            return
         transform = self._transform()
         target, diameter, height, _, _ = self.printer.currentData()
         job_id = uuid4().hex
@@ -319,7 +329,9 @@ class Preparation(QWidget):
                 mesh.validate(diameter, height)
             write_stl(path, mesh)
             return path
-        self.background(stage, lambda output: self.queue(output, target, profile, job_id), "Preparing onboard STL")
+        self.background(stage, lambda output: self.queue(output, target, profile, job_id, email=recipient),
+                        "Preparing onboard STL")
+        self.email.reset()
 
     def pick_definition(self, field):
         name, _ = QFileDialog.getOpenFileName(self, "Choose Cura machine definition", "", "Machine definition (*.json)")

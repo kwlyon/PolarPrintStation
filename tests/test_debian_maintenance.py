@@ -68,7 +68,8 @@ class DependencyTests(unittest.TestCase):
 class MigrationTests(unittest.TestCase):
     def test_migration_and_version_commit_together(self):
         with closing(sqlite3.connect(":memory:")) as db:
-            migrations.migrate(db)
+            with patch.object(migrations, "SCHEMA_VERSION", 1):
+                migrations.migrate(db)
             db.execute("INSERT INTO flags VALUES ('existing', 'preserved')")
             db.commit()
             changes = {**migrations.MIGRATIONS, 2: ("ALTER TABLE flags ADD COLUMN note TEXT", "bad SQL")}
@@ -81,8 +82,9 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(migrations.migrate(db), 2)
                 self.assertEqual(migrations.migrate(db), 2)
                 self.assertEqual(db.execute("SELECT value FROM flags").fetchone(), ("preserved",))
-            with self.assertRaisesRegex(RuntimeError, "exceeds"):
-                migrations.migrate(db)
+            with patch.object(migrations, "SCHEMA_VERSION", 1):
+                with self.assertRaisesRegex(RuntimeError, "exceeds"):
+                    migrations.migrate(db)
             self.assertEqual(migrations.schema_version(db), 2)
 
 
@@ -247,7 +249,7 @@ class MaintenanceTests(unittest.TestCase):
                 (data / "custom-preferences").write_text("keep", encoding="utf-8")
                 self.assertTrue(database.with_suffix(".sqlite3-wal").exists())
                 self.assertEqual(maintenance.backup_data(data, backup),
-                                 {str(maintenance.DATABASES[0]): 1})
+                                 {str(maintenance.DATABASES[0]): migrations.SCHEMA_VERSION})
                 self.assertFalse((backup / "data/live/station.lock").exists())
                 self.assertEqual((backup / "data/custom-preferences").read_text(), "keep")
                 store.set_flag("preference", "after")

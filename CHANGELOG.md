@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5+pi.1
+
+- Add opt-in pickup emails after verified print completion, with a persistent outbox and a private Maintenance console.
+- Support unattended Microsoft Graph sending through a university-approved, mailbox-scoped application. Email starts disabled.
+
 ## 0.4.4+pi.4
 
 - Reserve vertical space for Qt layout rounding and let camera previews shrink slightly further so four printer cards fit on the Raspberry Pi desktop.

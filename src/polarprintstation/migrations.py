@@ -26,7 +26,24 @@ CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 # Each migration lists individual SQL statements. executescript commits implicitly.
 MIGRATIONS = {1: tuple(statement.strip() for statement in BASE_SCHEMA.split(";") if statement.strip())}
-SCHEMA_VERSION = 1
+MIGRATIONS[2] = (
+    """CREATE TABLE notifications (
+        id TEXT PRIMARY KEY,
+        job_id TEXT UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
+        recipient TEXT,
+        state TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        completed INTEGER,
+        attempted INTEGER,
+        accepted INTEGER,
+        due INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        printer TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT ''
+    )""",
+    "CREATE INDEX notification_schedule ON notifications(state, due)",
+)
+SCHEMA_VERSION = 2
 
 
 def schema_version(connection):

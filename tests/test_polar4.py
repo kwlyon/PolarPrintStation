@@ -69,8 +69,8 @@ class Polar4Tests(unittest.TestCase):
         self.worker._sync_commissioning()
         return entry
 
-    def new_job(self):
-        return self.store.add_job(FILE, None, POLAR4.id, "200 Center")
+    def new_job(self, email=None):
+        return self.store.add_job(FILE, None, POLAR4.id, "200 Center", email=email)
 
     def observe(self, data):
         self.worker._event("statusUpdate", data)
@@ -138,7 +138,7 @@ class Polar4Tests(unittest.TestCase):
 
     def test_legacy_job_activity_completion_and_cancellation(self):
         self.commission(controls=["stop"], complete=[6, "Print complete"])
-        first = self.new_job()
+        first = self.new_job("legacy-fixture@example.invalid")
         self.dispatch.begin(first, POLAR4.id)
         event, payload = self.worker.transport.send.call_args.args
         self.assertEqual(event, "printFile")
@@ -149,9 +149,10 @@ class Polar4Tests(unittest.TestCase):
         self.assertEqual(self.store.job(first.id).state, "Printing")
         self.observe(dict(IDLE, status=6, progress="Print complete", stl=FILE))
         self.assertEqual(self.store.job(first.id).state, "Completed")
+        self.assertEqual(self.store.outbox.job_states()[first.id], "Pending")
         self.observe(IDLE)
 
-        second = self.new_job()
+        second = self.new_job("cancelled-fixture@example.invalid")
         self.dispatch.begin(second, POLAR4.id)
         self.observe(dict(IDLE, status=3, progress="Printing", stl=FILE))
         self.dispatch.stop(POLAR4.id)
@@ -164,14 +165,16 @@ class Polar4Tests(unittest.TestCase):
         self.worker._event("enablePrintFileUI", None)
         self.observe(IDLE)
         self.assertEqual(self.store.job(second.id).state, "Canceled")
+        self.assertEqual(self.store.outbox.job_states()[second.id], "Dismissed")
 
     def test_unattributed_legacy_completion_requires_review_without_replay(self):
         self.commission(complete=[6, "Print complete"])
-        job = self.new_job()
+        job = self.new_job("ambiguous-fixture@example.invalid")
         self.dispatch.begin(job, POLAR4.id)
         self.observe(dict(IDLE, status=3, progress="Printing", stl=FILE))
         self.observe({"status": 6, "progress": "Print complete"})
         self.assertEqual(self.store.job(job.id).state, "Needs review")
+        self.assertEqual(self.store.outbox.job_states()[job.id], "Dismissed")
         self.observe(dict(IDLE, status=3, progress="Printing", stl="other.stl"))
         with self.assertRaisesRegex(RuntimeError, "must match"):
             self.dispatch.reconcile(self.store.job(job.id), "Printing")

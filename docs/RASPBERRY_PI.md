@@ -133,6 +133,8 @@ If login launch is missing, check the XDG autostart entry and the exact venv/dat
 
 ## Update and roll back
 
+For optional print completion emails, follow the [Raspberry Pi email setup guide](EMAIL_NOTIFICATIONS.md).
+
 ```sh
 git -C /data/Applications/PolarPrintStation branch -vv
 ```

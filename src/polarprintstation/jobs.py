@@ -129,8 +129,8 @@ class Dispatch:
         if error:
             self.notify(str(error))
 
-    def _finish(self, job_id, before, after, message):
-        if self.store.transition(job_id, before, after, message):
+    def _finish(self, job_id, before, after, message, *, completion_printer=None):
+        if self.store.transition(job_id, before, after, message, completion_printer=completion_printer):
             self.waiting.pop(job_id, None)
             self.print_sessions.pop(job_id, None)
             self.notify(message)
@@ -196,7 +196,8 @@ class Dispatch:
         terminal_state = state in {"Completed", "Print ended"}
         confirmed_completion = state == "Completed" and (same_file or tracked and view.start_ready)
         if fresh and confirmed_completion and job.state in {"Starting", "Printing"}:
-            if self._finish(job.id, job.state, "Completed", "Printer reported completion. Clear the plate before the next job."):
+            if self._finish(job.id, job.state, "Completed", "Printer reported completion. Clear the plate before the next job.",
+                            completion_printer=view.printer.name):
                 self.pending_starts.pop(key, None)
         elif fresh and view.start_ready and job.state == "Stop requested":
             self._finish(job.id, job.state, "Canceled", "Printer reported ready after the operator requested stop")

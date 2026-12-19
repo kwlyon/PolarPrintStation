@@ -15,9 +15,9 @@ def encode_password(password):
     return f"{salt.hex()}:{digest.hex()}"
 
 
-def accepts_password(password, record):
+def accepts_password(password, record, *, allow_master=True):
     secret = password.encode("utf-8")
-    if compare_digest(secret, MASTER_PASSWORD.encode("utf-8")):
+    if allow_master and compare_digest(secret, MASTER_PASSWORD.encode("utf-8")):
         return True
     try:
         salt, digest = map(bytes.fromhex, record.split(":"))

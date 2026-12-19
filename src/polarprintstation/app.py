@@ -18,7 +18,7 @@ from uuid import uuid4
 from PyQt5.QtCore import QByteArray, QBuffer, QEvent, QIODevice, QLockFile, QSize, Qt, QTimer, QUrl, QObject, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QImageReader
 from PyQt5.QtWidgets import (
-    QApplication, QAbstractItemView, QDialog, QFrame, QGridLayout,
+    QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QScrollArea, QSpacerItem, QStackedWidget, QTableWidget, QVBoxLayout, QWidget, QFileDialog,
 )
@@ -28,7 +28,9 @@ from .build_info import build_info
 from .commission_dialog import CommissionDialog
 from .commissioning import (STATION_CONTROL_LABELS, commissioning_identity, read_commissioning, verified_commissioning,
                             write_commissioning)
+from .email_ui import EmailOptIn, EmailSettingsDialog, MailDelivery
 from .jobs import Dispatch
+from .mail_transport import SecretFile
 from .maintenance_check import BUSY_JOBS
 from .maintenance_password import PASSWORD_FLAG, accepts_password, encode_password
 from .mesh import read_mesh, staged_name, write_stl
@@ -77,6 +79,8 @@ class Window(QMainWindow):
         self.updates = updates
         self.store = Store(base / "station.sqlite3")
         self.store.recover()
+        self.email_delivery = None if demo else MailDelivery(self.store.outbox, SecretFile(base))
+        self.email_admin = SecretFile(base, "email-admin")
         if initial_registry and not demo:
             incoming = make_printers(json.loads(initial_registry.read_text(encoding="utf-8")), network)
             self.store.import_printers(incoming)
@@ -127,6 +131,10 @@ class Window(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._render)
         self.timer.start(450)
+        self.email_timer = QTimer(self)
+        self.email_timer.timeout.connect(self._poll_email)
+        if self.email_delivery is not None:
+            self.email_timer.start(2000)
         self._render()
 
     def _layout(self):
@@ -157,6 +165,9 @@ class Window(QMainWindow):
         self.change_password = button("Change password", self._change_password)
         self.change_password.hide()
         self.navigation.addWidget(self.change_password)
+        self.email_settings = button("Email Notifications", self._email_settings)
+        self.email_settings.hide()
+        self.navigation.addWidget(self.email_settings)
         self.update_check = button("Check for Updates", self._check_for_updates)
         self.update_check.hide()
         self.navigation.addWidget(self.update_check)
@@ -338,6 +349,8 @@ class Window(QMainWindow):
     def _show(self, index):
         if index == 1:
             self._refresh_preparation_printers()
+        else:
+            self.prep.email.reset()
         self.stack.setCurrentIndex(index)
         for i, widget in self.nav.items():
             widget.setChecked(i == (0 if index == 3 else index))
@@ -556,6 +569,10 @@ class Window(QMainWindow):
         return (None, f"Camera unavailable · {image}") if isinstance(image, str) else (image, "Waiting for camera")
 
     def _refresh_preparation_printers(self):
+        email_enabled = self._email_enabled()
+        self.prep.email.setVisible(email_enabled)
+        if not email_enabled:
+            self.prep.email.reset()
         self.prep.set_printers([
             (view.printer.name, (view.printer.id,
                                  (view.commissioning.diameter or 0) if view.commissioning else 0,
@@ -589,7 +606,8 @@ class Window(QMainWindow):
             self._refresh_preparation_printers()
         if self.job_dirty and self.stack.currentIndex() == 2:
             self.job_dirty = False
-            render_jobs(self.table, self.store.jobs(), {key: view.printer.name for key, view in self.views.items()})
+            render_jobs(self.table, self.store.jobs(), {key: view.printer.name for key, view in self.views.items()},
+                        self.store.outbox.job_states())
         self._queue_control_states()
         self._render_detail()
 
@@ -640,6 +658,7 @@ class Window(QMainWindow):
         self._mode_label()
         self.manage.setVisible(self.maintenance)
         self.change_password.setVisible(self.maintenance)
+        self.email_settings.setVisible(self.maintenance and self.email_delivery is not None)
         self.update_check.setVisible(self.maintenance and self.updates is not None)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection if self.maintenance
                                     else QAbstractItemView.SingleSelection)
@@ -648,6 +667,64 @@ class Window(QMainWindow):
         self._queue_control_states()
         self.notice("Maintenance mode active" if self.maintenance else "Student mode active")
         self._render_detail()
+
+    def _email_enabled(self):
+        return self.email_delivery is not None and self.store.outbox.settings().enabled
+
+    def _email_settings(self):
+        if not self.maintenance or self.email_delivery is None:
+            return
+        try:
+            record = self.email_admin.read()
+        except (OSError, ValueError):
+            record = ""
+        if not record:
+            QMessageBox.information(self, "Email Notifications",
+                                    "Set the email administration password from the station account first. "
+                                    "See the Pi email setup guide.")
+            return
+        password, accepted = QInputDialog.getText(self, "Email Notifications", "Email administration password",
+                                                   QLineEdit.Password)
+        if not accepted:
+            return
+        if not accepts_password(password, record, allow_master=False):
+            QMessageBox.warning(self, "Email Notifications", "Incorrect email administration password.")
+            return
+        dialog = EmailSettingsDialog(self, self.store.outbox, self.email_delivery.credential)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def _poll_email(self):
+        if self.email_delivery.poll():
+            self._jobs_changed()
+
+    def _stored_job_email(self):
+        if not self._email_enabled():
+            return None, True
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Queue stored STL")
+        layout = QVBoxLayout(dialog)
+        opt_in = EmailOptIn()
+        layout.addWidget(opt_in)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+        recipient = None
+
+        def submit():
+            nonlocal recipient
+            try:
+                recipient = opt_in.recipient()
+            except ValueError as error:
+                QMessageBox.warning(dialog, "Notification email", str(error))
+                opt_in.address.setFocus()
+            else:
+                dialog.accept()
+
+        buttons.accepted.connect(submit)
+        buttons.rejected.connect(dialog.reject)
+        accepted = dialog.exec_() == QDialog.Accepted
+        dialog.deleteLater()
+        return recipient, accepted
 
     def _set_password(self, title):
         password, ok = QInputDialog.getText(self, title, "New password", QLineEdit.Password)
@@ -878,8 +955,11 @@ class Window(QMainWindow):
             initial = approved.index(view.printer.profile) if view.printer.profile in approved else 0
             profile, ok = QInputDialog.getItem(self, "Queue stored STL", "Native profile", approved, initial, False)
             if ok:
+                recipient, accepted = self._stored_job_email()
+                if not accepted:
+                    return
                 try:
-                    self.store.add_job(name, None, key, profile)
+                    self.store.add_job(name, None, key, profile, email=recipient)
                     self._jobs_changed()
                     self._show(2)
                 except ValueError as error:
@@ -934,9 +1014,11 @@ class Window(QMainWindow):
 
     def _jobs_changed(self):
         self.job_dirty = True
+        if self.email_delivery is not None:
+            self.email_delivery.cancel_removed()
 
-    def _add_staged(self, path, target, profile, job_id):
-        self.store.add_job(path.name, path, target, profile, job_id)
+    def _add_staged(self, path, target, profile, job_id, *, email=None):
+        self.store.add_job(path.name, path, target, profile, job_id, email=email)
         self._jobs_changed()
         self.notice(f"Queued {path.name}")
         self._show(2)
@@ -1206,6 +1288,7 @@ class Window(QMainWindow):
             return
         self.closing = True
         self.timer.stop()
+        self.email_timer.stop()
         for key in list(self.views):
             self._retire_printer(key)
         self.pool.shutdown(wait=False, cancel_futures=True)

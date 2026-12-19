@@ -3,11 +3,14 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
+import os
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
 from .migrations import migrate
+from .mail_transport import validate_address
+from .notifications import Outbox
 from .printers import Printer
 from .protocol import NATIVE_PROFILES, stl_name
 
@@ -67,8 +70,13 @@ class Store:
         self.connection = sqlite3.connect(path, timeout=2)
         self.connection.row_factory = sqlite3.Row
         try:
+            if os.name == "posix":
+                path.chmod(0o600)
             migrate(self.connection)
+            self.connection.execute("PRAGMA foreign_keys=ON")
+            self.connection.execute("PRAGMA secure_delete=ON")
             self.connection.execute("PRAGMA journal_mode=WAL")
+            self.outbox = Outbox(self)
         except BaseException:
             self.connection.close()
             raise
@@ -145,13 +153,14 @@ class Store:
             """, (printer_id,)).fetchone()
         return Job(**dict(row)) if row else None
 
-    def add_job(self, filename, path, target, profile, job_id=None, estimate=None, filament=None):
+    def add_job(self, filename, path, target, profile, job_id=None, estimate=None, filament=None, *, email=None):
         name = stl_name(filename)
         if profile not in NATIVE_PROFILES:
             raise ValueError("Choose an onboard print profile")
         if not target and not path:
             raise ValueError("A printer-stored model requires a specific printer")
         job_id = job_id or uuid4().hex
+        recipient = validate_address(email) if email is not None else None
         with self.write():
             if target and self.connection.execute("SELECT 1 FROM printers WHERE id=?", (target,)).fetchone() is None:
                 raise ValueError("The selected printer has been removed")
@@ -160,6 +169,8 @@ class Store:
                 INSERT INTO jobs (id,filename,local_path,target,profile,position,estimate,filament)
                 VALUES (?,?,?,?,?,?,?,?)
                 """, (job_id, name, str(path or ""), target, profile, position, estimate, filament))
+            if recipient:
+                self.outbox.subscribe(job_id, recipient)
         return self.job(job_id)
 
     def reserve(self, job_id, printer_id):
@@ -174,11 +185,14 @@ class Store:
                                     (printer_id, state, job_id))
         return self.job(job_id)
 
-    def transition(self, job_id, before, after, detail=""):
+    def transition(self, job_id, before, after, detail="", *, completion_printer=None):
         with self.write():
             result = self.connection.execute(
                 "UPDATE jobs SET state=?,detail=? WHERE id=? AND state=?",
                 (after, detail, job_id, before))
+            if result.rowcount and after in (*FINISHED, "Needs review") and before != after:
+                confirmed = after == "Completed" and before in ("Starting", "Printing")
+                self.outbox.job_finished(job_id, completion_printer if confirmed else None)
         return result.rowcount == 1
 
     def delete_jobs(self, job_ids, *, maintenance=False, finished_only=False):
@@ -225,6 +239,7 @@ class Store:
                 UPDATE jobs SET state='Needs review',detail='Application exited while a print could be active.'
                 WHERE state IN ('Starting','Printing','Stop requested')
             """)
+            self.outbox.recover()
 
     def close(self):
         self.connection.close()

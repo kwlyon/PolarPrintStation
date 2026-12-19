@@ -352,7 +352,7 @@ class PrinterEditor(QDialog):
         form.addRow(commands)
 
 
-def render_jobs(table, jobs, printer_names):
+def render_jobs(table, jobs, printer_names, email_states):
     selection = table.selectionModel()
     keys = {table.item(index.row(), 0).data(Qt.UserRole) for index in selection.selectedRows()}
     selected = table.currentItem()
@@ -362,9 +362,14 @@ def render_jobs(table, jobs, printer_names):
     table.setRowCount(len(jobs))
     for row, job in enumerate(jobs):
         destination = job.assigned or job.target
+        email = email_states.get(job.id)
+        email_status = f"Email: {email or 'off'}"
+        if email == "Waiting":
+            email_status = "Email requested"
+        detail = f"{email_status} · {job.detail}" if job.detail else email_status
         values = (job.filename, printer_names.get(destination, "Next available" if not destination else "Removed printer"),
                   job.profile, job.state, duration(job.estimate),
-                  f"{job.filament:g}" if job.filament is not None else "—", job.detail, job.created)
+                  f"{job.filament:g}" if job.filament is not None else "-", detail, job.created)
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setData(Qt.UserRole, job.id)

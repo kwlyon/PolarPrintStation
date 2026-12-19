@@ -199,7 +199,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
     def test_confirm_active_completion_and_stop(self):
-        first = self.store.add_job("test.stl", None, "p", "200 Center")
+        first = self.store.add_job("test.stl", None, "p", "200 Center", email="modern-fixture@example.invalid")
         self.dispatch.begin(first, "p")
         current = self.views["p"]
         active = replace(current, telemetry=Telemetry.parse(dict(CAPTURED, status=3, progress="Printing",
@@ -210,7 +210,9 @@ class QueueTests(unittest.TestCase):
         complete = replace(current, telemetry=Telemetry.parse(dict(CAPTURED, status=6, progress="Demo complete",
                                                                     file="test.stl")))
         self.dispatch.observe(complete)
+        self.dispatch.observe(complete)
         self.assertEqual(self.store.job(first.id).state, "Completed")
+        self.assertEqual(self.store.outbox.job_states(), {first.id: "Pending"})
         self.assertEqual(len(self.sent), 1)
 
         second = self.store.add_job("test.stl", None, "p", "200 Center")

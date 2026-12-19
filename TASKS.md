@@ -4,6 +4,8 @@
 - [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.
 - [x] Reflow the Pi dashboard and verify compact Qt screens and dialogs in offscreen tests.
 - [x] Add dashboard headroom and reproduce the r3 overflow with taller controls.
+- [x] Implement and test opt-in print completion emails on the Pi branch.
+- [ ] Obtain UARK approval for a mailbox-scoped Graph app and verify a supervised pickup email on the Pi.
 - [ ] Verify the Pi r4 release through Check for Updates on the physical station and confirm four visible camera cards at 1024 × 768.
 - [ ] Verify display, login launch, printer Ethernet and DHCP, and one supervised print on the physical Raspberry Pi 4.
 

@@ -1,5 +1,11 @@
 # Project status
 
+## Raspberry Pi ARM64 v0.4.5 r1
+
+Optional pickup email uses the existing verified print completion transition and a transactional SQLite outbox. Microsoft Graph client credentials are kept outside the station data and update backups. The email console requires the local email administration password. See the [Pi email setup guide](docs/EMAIL_NOTIFICATIONS.md) for UARK IT approval, setup, testing and retention.
+
+On Windows, `QT_QPA_PLATFORM=offscreen` with `python -m unittest discover -s tests -q` ran 90 tests with 87 passes and three platform-dependent skips. The suite covers mocked Microsoft Graph delivery, modern and legacy print outcomes, retries and uncertainty, recipient privacy, schema-1 migration and rollback, and compact email controls. Next, verify native ARM64 deployment and test the real mailbox with an operator-owned recipient after UARK IT approves the application.
+
 ## Raspberry Pi ARM64 v0.4.4 r4
 
 The on-device r3 test reported 3 px of vertical overflow for four cards with a 1008 × 700 client area. The layout now budgets 16 px of vertical headroom and can reduce the camera preview height from 76 px to 64 px when needed. The 1024 × 768 and 1008 × 700 zero-scrollbar checks are unchanged. An additional test simulates taller controls and checks for clearance below the last card.

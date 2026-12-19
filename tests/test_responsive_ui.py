@@ -187,3 +187,5 @@ class ResponsiveUiTest(unittest.TestCase):
         for index in range(tabs.count()):
             tabs.setCurrentIndex(index)
             inspect_dialog(commissioning)
+        if commissioning.heading.fontMetrics().horizontalAdvance(commissioning.heading.text()) > commissioning.heading.width():
+            self.assertEqual(commissioning.heading.toolTip(), commissioning.heading.text())

@@ -13,7 +13,7 @@ from .commissioning import (
 )
 from .firmware import adapter_for
 from .protocol import BLANK_READY
-from .widgets import button, label, temperature
+from .widgets import ElidedLabel, button, label, temperature
 
 
 class CommissionDialog(QDialog):
@@ -37,7 +37,7 @@ class CommissionDialog(QDialog):
         self.setWindowTitle("Commission Printer")
         self.resize(760, 655)
         layout = QVBoxLayout(self)
-        self.heading = label("", "heading")
+        self.heading = ElidedLabel("", "heading")
         layout.addWidget(self.heading)
         self.identity_text = label("", "subtle")
         self.identity_text.setWordWrap(True)

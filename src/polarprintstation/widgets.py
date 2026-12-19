@@ -103,8 +103,8 @@ class Feed(QLabel):
         self._scale()
 
 
-class CardLabel(QLabel):
-    """Keep long printer-supplied text from setting a grid column's minimum width."""
+class ElidedLabel(QLabel):
+    """Display long labels without letting them set their container's minimum width."""
 
     def __init__(self, text="", style=None):
         super().__init__()
@@ -185,12 +185,12 @@ class PrinterCard(QFrame):
         super().__init__()
         self.setObjectName("card")
         layout = QVBoxLayout(self)
-        self.title = CardLabel(printer.name, "heading")
-        self.identity = CardLabel(printer.address, "subtle")
-        self.state = CardLabel()
+        self.title = ElidedLabel(printer.name, "heading")
+        self.identity = ElidedLabel(printer.address, "subtle")
+        self.state = ElidedLabel()
         self.feed = Feed()
-        self.measurements = CardLabel()
-        self.activity = CardLabel()
+        self.measurements = ElidedLabel()
+        self.activity = ElidedLabel()
         self.progress = QProgressBar()
         for widget in (self.title, self.identity, self.state, self.feed,
                        self.measurements, self.activity, self.progress):

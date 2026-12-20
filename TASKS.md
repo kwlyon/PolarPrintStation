@@ -9,6 +9,7 @@
 - [ ] Run the automatic Cura profile smoke tests on native ARM64.
 - [ ] Verify the model preparation candidate on native ARM64 and benchmark the physical Pi at 1024 × 768.
 - [ ] Compare controller configurations and known-good G-code before enabling local Polar3D slicing.
+- [ ] After offline compatibility checks, add an explicit Maintenance-only G-code test path for a supervised first print on Polar1.
 
 - [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
 - [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.

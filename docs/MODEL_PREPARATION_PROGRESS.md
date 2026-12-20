@@ -1,5 +1,9 @@
 # Model preparation overhaul
 
+## Deferred Cura G-code hardware test
+
+Resume when the operator asks to revisit printing Cura output. Use Polar1 on 17.10.11 first. Slice the same small fixture through its onboard slicer and modern Cura, then compare coordinate modes, motion, extrusion, and the exact native startup and shutdown sequences against the saved P3D02412 image and a known-good native output. If those checks pass, add an explicit Maintenance-only test action for Polar1. Use output built for that verification, require an operator to confirm and supervise the first print, and keep the student queue on native STL. Evaluate Polar4 separately. No implementation or hardware test was started for this checkpoint.
+
 ## Onboard supports and automatic Cura definitions
 
 - Work starts from Pi prerelease `05f0276` on `pi-arm64`. Keep changes local until the operator pushes, then publish the new Pi prerelease.

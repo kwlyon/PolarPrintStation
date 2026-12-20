@@ -101,3 +101,30 @@ class OfflineSlicingTest(unittest.TestCase):
                 self.assertTrue(widget.export_button.isEnabled())
             finally:
                 dispose_widget(widget)
+
+    @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 UI not installed")
+    def test_preview_coalesces_rapid_transform_changes(self):
+        from polarprintstation.preparation import Preparation
+
+        styled_application(self)
+        callbacks = []
+        with TemporaryDirectory() as directory:
+            widget = Preparation(Path(directory), lambda *args: callbacks.append(args),
+                                 lambda *args: None, lambda *args: None, lambda *args: None)
+            try:
+                widget.model = Mesh((((0, 0, 0), (1, 0, 0), (0, 1, 1)),))
+                widget.refresh_preview()
+                for size in (125, 200, 300):
+                    widget.scale.setValue(size)
+                    widget.refresh_preview()
+                self.assertEqual(len(callbacks), 1)
+                operation, ready, _ = callbacks.pop()
+                ready(operation())
+                self.assertIsNone(widget.preview.scene)
+                self.assertEqual(len(callbacks), 1)
+                operation, ready, _ = callbacks.pop()
+                ready(operation())
+                self.assertEqual(widget.preview.scene.bounds, ((-1.5, -1.5, 0), (1.5, 1.5, 3)))
+                self.assertFalse(widget.preview_active)
+            finally:
+                dispose_widget(widget)

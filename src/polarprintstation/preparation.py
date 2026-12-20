@@ -44,6 +44,8 @@ class Preparation(QWidget):
         self.slice_cancel = None
         self.load_revision = 0
         self.preview_revision = 0
+        self.preview_active = False
+        self.preview_requested = None
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.timeout.connect(self.refresh_preview)
@@ -325,12 +327,16 @@ class Preparation(QWidget):
         if not self.model:
             return
         self.refresh_timer.stop()
+        if self.preview_active:
+            self.preview_requested = fit or bool(self.preview_requested)
+            return
+        self.preview_active = True
         self.preview_revision += 1
         revision = self.preview_revision
         transform = self._transform()
         choices = self._selected_profiles()
         bed = self.printer.currentData()
-        def calculate():
+        def calculate_scene():
             mesh = transform()
             result = ""
             warning = False
@@ -347,13 +353,30 @@ class Preparation(QWidget):
                     result = str(error)
                     warning = True
             return ModelScene.from_mesh(mesh), mesh.dimensions, result, warning
-        def ready(data):
+        def apply_preview(data):
             if revision != self.preview_revision:
                 return
             scene, size, result, warning = data
             self.preview.set_model(scene, warning, fit=fit)
             self.description.setText(f"{self.stem}  ·  {' × '.join(f'{value:.2f}' for value in size)} mm"
                                      + (f"  ·  {result}" if result else ""))
+        def calculate():
+            try:
+                return calculate_scene(), ""
+            except Exception as error:
+                return None, str(error)
+
+        def ready(reply):
+            self.preview_active = False
+            requested, self.preview_requested = self.preview_requested, None
+            data, error = reply
+            if not error:
+                apply_preview(data)
+            elif revision == self.preview_revision:
+                self.notify(error)
+            if requested is not None:
+                self.refresh_preview(fit=requested)
+
         self.background(calculate, ready, "Updating model preview")
 
     def stage_model(self):

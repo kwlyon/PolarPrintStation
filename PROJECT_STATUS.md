@@ -2,7 +2,7 @@
 
 ## Model preparation overhaul
 
-The model preparation candidate has a shaded depth-buffer viewport, verified native profiles and integrity checks for staged STL files. Maintenance can export and inspect Cura toolpaths locally. Windows offscreen validation ran 101 tests with three platform skips. Native ARM64 deployment and physical Pi rendering benchmarks remain pending. See the [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md).
+The model preparation candidate has a shaded depth-buffer viewport, verified native profiles and integrity checks for staged STL files. Maintenance can export and inspect Cura toolpaths locally. Windows offscreen validation ran 102 tests with three platform skips. Native ARM64 deployment and physical Pi rendering benchmarks remain pending. See the [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md).
 
 ## Raspberry Pi ARM64 v0.4.5 r2
 

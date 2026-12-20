@@ -17,6 +17,7 @@ from uuid import uuid4
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
+from polarprintstation.desktop_launchers import desktop_arg, desktop_directory
 from polarprintstation.station_lock import marker_path, station_lock
 from polarprintstation.updates import GUI_PROMPT
 
@@ -369,23 +370,6 @@ def restore_transaction(journal, data, link, rollback, tx):
     activate(link, tx["previous"], Path(tx["legacy"]) if tx["legacy"] else None)
     save_json(rollback, tx["previous_rollback"])
     save_json(journal, None)
-
-
-def desktop_arg(value):
-    value = str(value).replace("\\", "\\\\\\\\").replace("%", "%%")
-    for char in ('"', "\x60", "$"):
-        value = value.replace(char, "\\\\" + char)
-    return '"' + value + '"'
-
-
-def desktop_directory():
-    lookup = shutil.which("xdg-user-dir")
-    if lookup:
-        result = subprocess.run([lookup, "DESKTOP"], capture_output=True, text=True, timeout=5)
-        desktop = Path(result.stdout.strip())
-        if result.returncode == 0 and desktop.is_absolute() and desktop != Path.home():
-            return desktop
-    return Path.home() / "Desktop"
 
 
 def add_desktop_entry(entry, content, mode=0o644):

@@ -139,9 +139,25 @@ assert check_update(context.project, installed).commit == target
 assert context.restart_command()[-1] == "--demo"
 PY
 
+wrapper="$HOME/.local/share/PolarPrintStation/launch.py"
+mkdir -p "$(dirname "$wrapper")"
+touch "$wrapper"
+for entry in "$HOME/.local/share/applications" "$HOME/.config/autostart" "$HOME/Shop Desktop"; do
+    printf '[Desktop Entry]\nType=Application\nName=Shop station\nIcon=custom-icon\nExec=python3 "%s"\n' \
+        "$wrapper" > "$entry/org.polarprintstation.desktop"
+done
 printf 'UPDATE\n' | sh scripts/update-debian.sh --expected-commit "$target" --gui-prompts
 test "$(git rev-parse HEAD)" = "$target"
 test "$("$python" -c 'from polarprintstation.build_info import build_info; print(build_info()[1])')" = "$target"
+code=0
+timeout 6s .venv/bin/polarprintstation --data-dir "$data" || code=$?
+test "$code" -eq 124
+for entry in "$HOME/.local/share/applications" "$HOME/.config/autostart" "$HOME/Shop Desktop"; do
+    grep -F "/data/Applications/PolarPrintStation/.venv/bin/polarprintstation" "$entry/org.polarprintstation.desktop"
+    grep -Fx "Icon=custom-icon" "$entry/org.polarprintstation.desktop"
+done
+test -x "$HOME/Shop Desktop/org.polarprintstation.desktop"
+test -f "$wrapper"
 printf 'ROLLBACK\n' | sh scripts/update-debian.sh --rollback
 test "$("$python" -c 'from polarprintstation.build_info import build_info; print(build_info()[1])')" = "$initial"
 test -f "$data/demo/station.sqlite3"

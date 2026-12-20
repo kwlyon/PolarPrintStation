@@ -4,6 +4,9 @@
 - [x] Implement the solid viewport, model transforms, verified native profiles and prepared STL checks.
 - [x] Add maintenance-only Cura diagnostics, cancellation and layer previews.
 - [x] Add explicit onboarding and integrity checks for 17.10.11 support presets.
+- [x] Add separate support-mode selection, all 12 preset mappings, and rollback-compatible Everywhere approvals.
+- [x] Migrate the temporary Pi launchers on first live start after activation.
+- [ ] Verify the launcher migration and support selectors in native ARM64 CI and on the deployed Pi.
 - [x] Add automatic preview-only Cura machine and extruder definitions.
 - [ ] Provision and supervise the first native support print on one 17.10.11 printer. Obtain separate native support evidence for Polar4.
 - [ ] Run the automatic Cura profile smoke tests on native ARM64.

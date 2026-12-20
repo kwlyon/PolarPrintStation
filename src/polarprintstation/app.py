@@ -10,6 +10,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
+from subprocess import SubprocessError
 import sys
 from threading import Lock
 from time import monotonic
@@ -28,6 +29,7 @@ from .build_info import build_info
 from .commission_dialog import CommissionDialog
 from .commissioning import (STATION_CONTROL_LABELS, commissioning_identity, read_commissioning, verified_commissioning,
                             write_commissioning)
+from .desktop_launchers import migrate_temporary_launchers
 from .email_ui import EmailOptIn, EmailSettingsDialog, MailDelivery
 from .jobs import Dispatch
 from .mail_transport import SecretFile
@@ -1392,12 +1394,20 @@ def run_station(app, data, args, network):
     logger.setLevel(logging.INFO)
     try:
         try:
+            updates = UpdateContext.installed(data, network, args.demo)
             window = Window(base, network, args.demo, lock, args.import_printers,
-                            updates=UpdateContext.installed(data, network, args.demo))
+                            updates=updates)
         except Exception as error:
             logger.exception("Unable to start PolarPrintStation")
             QMessageBox.critical(None, "Unable to start PolarPrintStation", str(error))
             return 2
+        if updates and not args.demo:
+            try:
+                migrated = migrate_temporary_launchers(updates.project, Path(sys.prefix), data, network)
+                if migrated:
+                    logger.info("Migrated %d desktop launchers to the installed station", len(migrated))
+            except (OSError, SubprocessError) as error:
+                logger.warning("Unable to finish desktop launcher migration: %s", error)
         window.setAttribute(Qt.WA_DeleteOnClose)
         window.show()
         return app.exec_()

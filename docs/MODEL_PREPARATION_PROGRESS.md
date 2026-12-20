@@ -1,5 +1,13 @@
 # Model preparation overhaul
 
+## Three onboard support modes and Pi launcher cutover
+
+- Baseline is Pi prerelease `634db96`. The operator verified all 12 Polar1 presets byte-for-byte over HTTP after reboot. The first supervised support print remains pending. No printer operations were performed during implementation.
+- No support patch was found in the workspace. Implemented all three modes with separate selectors. Build Plate Only retains its old job identifiers and approval field. Everywhere uses a separate approval field so the prior release can read commissioning records after rollback. Both modes retain the printer-specific content check just before dispatch.
+- The deployed updater loads its code before it swaps the runtime. The new application therefore migrates desktop, menu, and autostart entries on the first successful live start from the active managed runtime. It changes the launcher command and preserves the user's other entry fields. Both migrated and pending entries remain usable at rollback, and the temporary wrapper is retained. After a terminal installation, the standard command is `/data/Applications/PolarPrintStation/.venv/bin/polarprintstation --data-dir /data/Printing/PolarPrintStation`.
+- Windows offscreen discovery ran 113 tests with 110 passes and three Linux-only skips. The ARM64 fixture now exercises live startup with all three temporary launcher entries after the transactional update, then rolls back. Native ARM64 results require the GitHub workflow run after the Pi branch is pushed.
+- Resume by checking branch and tag, then verifying and publishing `pi-arm64-v0.4.6-r3` after the operator pushes. Continue with the native ARM64 result, verify launcher behavior on the station, and record any supervised print separately.
+
 ## Deferred Cura G-code hardware test
 
 Resume when the operator asks to revisit printing Cura output. Use Polar1 on 17.10.11 first. Slice the same small fixture through its onboard slicer and modern Cura, then compare coordinate modes, motion, extrusion, and the exact native startup and shutdown sequences against the saved P3D02412 image and a known-good native output. If those checks pass, add an explicit Maintenance-only test action for Polar1. Use output built for that verification, require an operator to confirm and supervise the first print, and keep the student queue on native STL. Evaluate Polar4 separately. No implementation or hardware test was started for this checkpoint.

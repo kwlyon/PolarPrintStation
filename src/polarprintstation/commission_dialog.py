@@ -12,7 +12,7 @@ from .commissioning import (
     VERIFICATION, commissioning_identity, idle_signatures, observed_idle,
 )
 from .firmware import adapter_for
-from .protocol import BLANK_READY, SUPPORT_FIRMWARE, SUPPORT_PROFILES
+from .protocol import BLANK_READY, SUPPORT_FIRMWARE, SUPPORT_MODES, SUPPORT_PROFILES, SUPPORT_VARIANTS
 from .widgets import ElidedLabel, button, label, temperature
 
 
@@ -65,8 +65,13 @@ class CommissionDialog(QDialog):
         self.profile_view = {}
         profile_fields = QWidget()
         grid = QGridLayout(profile_fields)
-        for index, name in enumerate((*PROFILE_ORDER, *SUPPORT_PROFILES)):
-            approval = QCheckBox(name)
+        ordered = [base + suffix for base in PROFILE_ORDER for suffix in SUPPORT_MODES.values()]
+        for index, name in enumerate(ordered):
+            text = name
+            if name in SUPPORT_VARIANTS:
+                base, everywhere = SUPPORT_VARIANTS[name]
+                text = f"{base} — " + ("Everywhere" if everywhere else "Build Plate Only")
+            approval = QCheckBox(text)
             state = ElidedLabel("Awaiting discovery", "subtle")
             view_button = button("Review file", lambda _, title=name: self._review(title))
             self.profile_boxes[name], self.profile_labels[name], self.profile_view[name] = approval, state, view_button
@@ -233,7 +238,7 @@ class CommissionDialog(QDialog):
                 visible = bool(view and view.firmware == SUPPORT_FIRMWARE)
                 for widget in (box, self.profile_labels[name], self.profile_view[name]):
                     widget.setVisible(visible)
-            box.setEnabled(retrieved or saved)
+            box.setEnabled(retrieved or (saved and (name not in SUPPORT_PROFILES or box.isChecked())))
             self.profile_view[name].setEnabled(retrieved)
             if retrieved:
                 note = "Retrieved from printer"

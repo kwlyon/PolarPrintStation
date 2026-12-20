@@ -53,19 +53,21 @@ class SliceSettings:
     speed: int = 40
     supports: bool = False
     adhesion: str = "none"
+    support_type: str = "everywhere"
 
     def options(self):
         if not (0.05 <= self.layer <= 0.8 and 0 <= self.infill <= 100 and 1 <= self.walls <= 12
                 and 100 <= self.temperature <= 340 and 5 <= self.speed <= 300):
             raise ValueError("One or more slicer settings are out of range")
         if self.pattern not in {"grid", "lines", "gyroid", "triangles"} or self.adhesion not in {
-                "none", "brim", "skirt", "raft"}:
+                "none", "brim", "skirt", "raft"} or self.support_type not in {"everywhere", "buildplate"}:
             raise ValueError("Invalid infill pattern or adhesion option")
         return {
             "layer_height": self.layer, "infill_sparse_density": self.infill,
             "infill_pattern": self.pattern, "wall_line_count": self.walls,
             "material_print_temperature": self.temperature, "speed_print": self.speed,
-            "support_enable": str(self.supports).lower(), "adhesion_type": self.adhesion,
+            "support_enable": str(self.supports).lower(), "support_type": self.support_type,
+            "adhesion_type": self.adhesion,
         }
 
 

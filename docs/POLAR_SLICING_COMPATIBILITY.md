@@ -17,7 +17,9 @@ The station sends the full, transformed STL only. The controller still performs 
 
 ## Provisioning onboard supports on 17.10.11
 
-The four stock presets set `supportAngle = -1`. The working config in the image contains a 60° support override, and the local controller reads each preset from its own `/usr/share/polar3d/server/public/files/config/` directory. PolarPrintStation supports separately commissioned `+ supports` presets for 17.10.11. The firmware's STL upload route does not install config files.
+The four stock presets set `supportAngle = -1`. The controller reads presets from its runtime directory `/usr/share/polar3d/server/public/files/config/`. On firmware 17.10.11, each stock preset can have a separately approved Build Plate Only variant (`*-pps-support.cfg`, angle 60, placement 0) and an Everywhere variant (`*-pps-everywhere.cfg`, angle 60, placement 1). The printer's STL upload route cannot install config files.
+
+The operator provisioned all 12 presets on Polar1 (P3D02412), rebooted it, and confirmed all 12 HTTP responses matched the expected bytes. The first supervised support print remains a separate hardware check.
 
 1. Use the read-only inspection command below to capture all four stock configs from the idle printer. Generate the variants from that capture on the station. The output must be a fresh local directory.
 
@@ -26,8 +28,8 @@ The four stock presets set `supportAngle = -1`. The working config in the image 
      /path/to/captured-stock-configs /path/to/new-support-configs
    ```
 
-2. Using authorized filesystem access to that **specific idle printer**, copy the generated `*-pps-support.cfg` siblings into `/usr/share/polar3d/server/public/files/config/` with the same read permissions as the stock files. Leave existing stock presets and firmware in place. The generator changes only the support angle. It retains build-plate-only placement and the stock spacing.
-3. In **Maintenance → Commission Printer**, retrieve the presets, review and select the `+ supports` presets alongside their stock counterparts, and confirm the support verification checkbox. Supervise the first run on a small centered overhang fixture. Then select the approved variant from **Model preparation → Onboard profile**. The station pins the approved content and checks it again before sending a start request.
+2. For offline provisioning, power down the printer, remove its SD card and identify it on a Linux system by its device and partition layout. Make a verified full-card backup before any writes. On Polar1, mount partition 3 read-only first and check for the actual stock files under `<mountpoint>/upper/usr/share/polar3d/server/public/files/config/`. Confirm that this is the printer card and that the stock files used in generation match. Then mount that partition read-write for provisioning and copy the eight generated sibling files into that overlay directory with the same read permissions as the stock files. Preserve the existing stock files. If a sibling already exists, compare it and stop on unexpected differences. Unmount the card cleanly, return it to the powered-off printer, boot it, and compare the HTTP contents of all 12 files with the stock and generated files.
+3. In **Maintenance → Commission Printer**, retrieve the presets, review and approve each desired variant alongside its stock counterpart, and complete the support verification checklist. In **Model Preparation**, select the base preset under **Onboard Profile** and the approved mode under **Supports**. The station checks the approved content again before issuing a start request. Supervise each first test print with a small centered overhang fixture.
 
 Polar4 requires its own controller and slicer evidence before enabling native support variants. Ordinary stock printing remains available on both firmware versions.
 

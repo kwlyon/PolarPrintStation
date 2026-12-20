@@ -1,20 +1,25 @@
 from dataclasses import replace
+from importlib.util import find_spec
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from polarprintstation.commissioning import Commissioning, commissioning_identity, verified_commissioning
 from polarprintstation.model_profiles import PreparedModel, native_profiles
-from polarprintstation.native_supports import config_digest, support_config
+from polarprintstation.native_supports import config_digest, main, support_config
 from polarprintstation.printers import PrinterWorker
-from polarprintstation.protocol import NATIVE_PROFILES, SUPPORT_FIRMWARE, SUPPORT_PROFILES
+from polarprintstation.protocol import NATIVE_PROFILES, ONBOARD_PROFILES, SUPPORT_FIRMWARE, SUPPORT_PROFILES, SUPPORT_VARIANTS
 from polarprintstation.transport import retrieve_onboard_profiles
 from test_model_profiles import snapshot
+from qt_test_support import dispose_widget, styled_application
 
 
 STOCK = "layerThickness = 200\nsupportAngle = -1\nsupportEverywhere = 0\n"
 BASE = "200 Center"
 VARIANT = "200 Center + supports"
+EVERYWHERE = "200 Center + supports everywhere"
 
 
 class NativeSupportTests(unittest.TestCase):
@@ -26,6 +31,30 @@ class NativeSupportTests(unittest.TestCase):
                         STOCK.replace("-1", "45")):
             with self.assertRaises(ValueError):
                 support_config(changed)
+
+    def test_generates_eight_siblings_and_discovers_twelve_exact_presets(self):
+        with TemporaryDirectory() as directory:
+            stock = Path(directory)
+            for filename in NATIVE_PROFILES.values():
+                (stock / filename).write_bytes(STOCK.encode())
+            out = stock / "generated"
+            with patch("sys.argv", ["native_supports", str(stock), str(out)]):
+                main()
+            self.assertEqual({path.name for path in out.iterdir()}, set(SUPPORT_PROFILES.values()))
+            for filename in NATIVE_PROFILES.values():
+                self.assertEqual((stock / filename).read_bytes(), STOCK.encode())
+            files = {name: STOCK for name in NATIVE_PROFILES}
+            for name, (_, everywhere) in SUPPORT_VARIANTS.items():
+                files[name] = (out / SUPPORT_PROFILES[name]).read_text()
+                self.assertIn(f"supportEverywhere = {int(everywhere)}", files[name])
+            transport = Mock()
+            transport.read_onboard_config.side_effect = files.__getitem__
+            self.assertEqual(retrieve_onboard_profiles(transport, supports=True), (files, {}))
+            files[EVERYWHERE] = files[VARIANT]
+            files[VARIANT] = files[VARIANT].replace("layerThickness = 200", "layerThickness = 900")
+            retrieved, errors = retrieve_onboard_profiles(transport, supports=True)
+            self.assertEqual(set(errors), {VARIANT, EVERYWHERE})
+            self.assertFalse({VARIANT, EVERYWHERE} & retrieved.keys())
 
     def test_discovery_and_approval_require_an_exact_variant(self):
         def config_for(name):
@@ -62,6 +91,15 @@ class NativeSupportTests(unittest.TestCase):
                                    view.commissioning, draft, checked)
         with self.assertRaises(ValueError):
             Commissioning.from_record({**record, "firmware": "1.4.01"})
+        with self.assertRaises(ValueError):
+            verified_commissioning(view, commissioning_identity(view), available, profile,
+                                   {**draft, "requested_support_profiles": [EVERYWHERE]}, checked)
+        both = verified_commissioning(
+            view, commissioning_identity(view), {**available, EVERYWHERE: support_config(STOCK, everywhere=True)},
+            profile, {**draft, "requested_support_profiles": [VARIANT, EVERYWHERE]}, checked)
+        self.assertEqual(both["support_profiles"], record["support_profiles"])
+        self.assertEqual(set(both["everywhere_support_profiles"]), {EVERYWHERE})
+        self.assertEqual(Commissioning.from_record(both).approved_profiles, (BASE, VARIANT, EVERYWHERE))
 
     def test_worker_rechecks_variant_before_emitting_start(self):
         config = support_config(STOCK)
@@ -83,3 +121,64 @@ class NativeSupportTests(unittest.TestCase):
         self.assertEqual(event, "printFile")
         self.assertEqual(payload["config_file"], "http://127.0.0.1/files/config/200center-pps-support.cfg")
         self.assertEqual(payload["isLocal"], 1)
+
+    def test_worker_uses_each_exact_configuration(self):
+        view = snapshot(SUPPORT_FIRMWARE)
+        configs = {name: support_config(STOCK, everywhere=everywhere)
+                   for name, (_, everywhere) in SUPPORT_VARIANTS.items()}
+        profile = replace(view.commissioning, support_profiles=tuple(
+            (name, config_digest(config)) for name, config in configs.items()))
+        worker = PrinterWorker(view.printer, Mock(), Mock(),
+                               profiles={(view.serial.casefold(), view.firmware): profile})
+        worker.transport = Mock()
+        worker.transport.read_onboard_config.side_effect = configs.__getitem__
+        for name, filename in ONBOARD_PROFILES.items():
+            with self.subTest(name=name):
+                worker.snapshot = replace(view, commissioning=profile, files=("test.stl",))
+                worker._command("start", ("test.stl", name), False)
+                self.assertTrue(worker.transport.send.call_args.args[1]["config_file"].endswith("/" + filename))
+
+    @unittest.skipUnless(find_spec("PyQt5"), "PyQt5 UI not installed")
+    def test_model_preparation_filters_modes_and_queues_exact_snapshot(self):
+        from polarprintstation.mesh import Mesh
+        from polarprintstation.preparation import Preparation
+
+        styled_application(self)
+        modern = snapshot(SUPPORT_FIRMWARE)
+        modern = replace(modern, commissioning=replace(modern.commissioning, support_profiles=tuple(
+            (name, config_digest(support_config(STOCK, everywhere=everywhere)))
+            for name, (_, everywhere) in SUPPORT_VARIANTS.items())))
+        legacy = snapshot("1.4.01", replace(modern.printer, id="legacy"))
+        calls = []
+        with TemporaryDirectory() as directory:
+            widget = Preparation(Path(directory), lambda work, ready, _: ready(work()),
+                                 lambda *args, **kwargs: calls.append((args, kwargs)), print, lambda _: None)
+            try:
+                widget.set_printers([
+                    ("Modern", ("fixture", 190, 140, BASE, native_profiles(modern))),
+                    ("Legacy", ("legacy", 190, 140, BASE, native_profiles(legacy))),
+                ])
+                self.assertEqual({widget.profile.itemText(i) for i in range(widget.profile.count())},
+                                 set(NATIVE_PROFILES))
+                for base in NATIVE_PROFILES:
+                    widget.profile.setCurrentText(base)
+                    for mode, suffix in (("None", ""), ("Build Plate Only", " + supports"),
+                                         ("Everywhere", " + supports everywhere")):
+                        widget.supports.setCurrentText(mode)
+                        self.assertEqual(widget.supports.currentData(), base + suffix)
+                widget.profile.setCurrentText(BASE)
+                widget.supports.setCurrentText("Everywhere")
+                widget.model = Mesh((((0, 0, 0), (1, 0, 0), (0, 1, 0)),))
+                widget.stem = "fixture"
+                widget.stage_model()
+                args, kwargs = calls.pop()
+                self.assertEqual(args[1:3], ("", EVERYWHERE))
+                self.assertTrue(kwargs["prepared"].allows(modern))
+                self.assertFalse(kwargs["prepared"].allows(legacy))
+                widget.printer.setCurrentIndex(2)
+                self.assertEqual(widget.supports.currentIndex(), -1)
+                self.assertEqual(widget.supports.itemText(0), "None")
+                widget.stage_model()
+                self.assertEqual(calls, [])
+            finally:
+                dispose_widget(widget)

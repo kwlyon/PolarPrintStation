@@ -11,8 +11,12 @@ NATIVE_PROFILES = {
     "320 Center": "320center.cfg", "200 Center": "200center.cfg",
 }
 SUPPORT_FIRMWARE = "17.10.11"
-SUPPORT_PROFILES = {name + " + supports": resource.removesuffix(".cfg") + "-pps-support.cfg"
-                    for name, resource in NATIVE_PROFILES.items()}
+SUPPORT_MODES = {"None": "", "Build Plate Only": " + supports", "Everywhere": " + supports everywhere"}
+SUPPORT_VARIANTS = {name + suffix: (name, mode == "Everywhere")
+                    for name in NATIVE_PROFILES for mode, suffix in SUPPORT_MODES.items() if suffix}
+SUPPORT_PROFILES = {variant: NATIVE_PROFILES[base].removesuffix(".cfg")
+                    + ("-pps-everywhere.cfg" if everywhere else "-pps-support.cfg")
+                    for variant, (base, everywhere) in SUPPORT_VARIANTS.items()}
 ONBOARD_PROFILES = {**NATIVE_PROFILES, **SUPPORT_PROFILES}
 QUERIES = ("getVersion", "getStlFiles", "getNetworkStatus", "getMAC")
 INCOMING = (

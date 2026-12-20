@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from .protocol import SUPPORT_FIRMWARE
+from .protocol import SUPPORT_FIRMWARE, SUPPORT_VARIANTS
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ class CuraProfile:
 
 
 def automatic_cura_profile(native, legacy_stock=None):
-    name = native.name.removesuffix(" + supports")
+    name, _ = SUPPORT_VARIANTS.get(native.name, (native.name, False))
     layer_name, placement = name.split()
     if native.firmware in {SUPPORT_FIRMWARE, "demo-1"}:
         layer = int(layer_name) / 1000

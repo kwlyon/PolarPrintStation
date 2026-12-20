@@ -8,10 +8,12 @@ import re
 from tempfile import NamedTemporaryFile
 
 from .native_supports import config_digest, support_config
-from .protocol import BLANK_READY, NATIVE_PROFILES, SUPPORT_FIRMWARE, SUPPORT_PROFILES, label, number
+from .protocol import BLANK_READY, NATIVE_PROFILES, SUPPORT_FIRMWARE, SUPPORT_VARIANTS, label, number
 
 DEMO_PROFILES = tuple(NATIVE_PROFILES)
 PROFILE_ORDER = ("200 Center", "320 Center", "200 Radius", "320 Radius")
+# Older releases validate support_profiles and ignore the second field.
+SUPPORT_RECORDS = {False: "support_profiles", True: "everywhere_support_profiles"}
 DEFAULT_DIAMETER = 190
 DEFAULT_HEIGHT = 140
 CONTROL_LABELS = {
@@ -90,13 +92,17 @@ class Commissioning:
         profiles = tuple(record.get("profiles", []))
         if any(profile not in NATIVE_PROFILES for profile in profiles):
             raise ValueError("Unknown onboard profile")
-        support_profiles = record.get("support_profiles", {})
-        if (not isinstance(support_profiles, dict)
-                or support_profiles and firmware.strip() != SUPPORT_FIRMWARE
-                or any(name not in SUPPORT_PROFILES or name.removesuffix(" + supports") not in profiles
-                       or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
-                       for name, digest in support_profiles.items())):
-            raise ValueError("Invalid onboard support profile approval")
+        support_profiles = {}
+        for everywhere, field in SUPPORT_RECORDS.items():
+            presets = record.get(field, {})
+            if (not isinstance(presets, dict)
+                    or presets and firmware.strip() != SUPPORT_FIRMWARE
+                    or any(name not in SUPPORT_VARIANTS or SUPPORT_VARIANTS[name][0] not in profiles
+                           or SUPPORT_VARIANTS[name][1] != everywhere
+                           or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                           for name, digest in presets.items())):
+                raise ValueError("Invalid onboard support profile approval")
+            support_profiles.update(presets)
         limits = [number(record.get(key)) for key in ("diameter_mm", "height_mm", "max_temperature_c")]
         if any(record.get(key) is not None and (value is None or value <= 0)
                for key, value in zip(("diameter_mm", "height_mm", "max_temperature_c"), limits)):
@@ -195,13 +201,15 @@ def verified_commissioning(view, identity, available, saved, draft, checked):
     if view.mac:
         record["mac"] = view.mac
     record["control_protocol"] = view.firmware
-    record["support_profiles"] = {}
+    for field in SUPPORT_RECORDS.values():
+        record[field] = {}
     for name in record.pop("requested_support_profiles", ()):
-        stock = available.get(name.removesuffix(" + supports"))
-        if (view.firmware != SUPPORT_FIRMWARE or name not in SUPPORT_PROFILES or stock is None
-                or name not in available or config_digest(available[name]) != config_digest(support_config(stock))):
+        base, everywhere = SUPPORT_VARIANTS.get(name, (None, False))
+        stock = available.get(base)
+        if (view.firmware != SUPPORT_FIRMWARE or stock is None or name not in available
+                or config_digest(available[name]) != config_digest(support_config(stock, everywhere=everywhere))):
             raise ValueError("Retrieve and verify the installed support preset before approving it.")
-        record["support_profiles"][name] = config_digest(available[name])
+        record[SUPPORT_RECORDS[everywhere]][name] = config_digest(available[name])
     entry = Commissioning.from_record(record)
     unsupported = {control for control in CONTROL_LABELS if entry.allows(control)} - view.adapter.controls
     if unsupported:

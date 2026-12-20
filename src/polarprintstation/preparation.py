@@ -16,7 +16,7 @@ from .mesh import read_mesh, staged_name, write_stl
 from .model_profiles import PreparedModel, model_digest
 from .model_scene import CameraView, ModelScene
 from .email_ui import EmailOptIn
-from .protocol import ONBOARD_PROFILES
+from .protocol import NATIVE_PROFILES, SUPPORT_MODES, SUPPORT_VARIANTS
 from .slicing import SliceSettings, cura_diagnostics, run_cura
 from .viewport import Preview
 from .widgets import button, duration, label
@@ -58,8 +58,11 @@ class Preparation(QWidget):
         self.description.setWordWrap(True)
         self.printer = QComboBox()
         self.profile = QComboBox()
+        self.supports = QComboBox()
+        self.supports.setPlaceholderText("Select support mode")
         self.printer.currentIndexChanged.connect(self._bed_changed)
-        self.profile.currentIndexChanged.connect(self._profile_changed)
+        self.profile.currentIndexChanged.connect(self._refresh_supports)
+        self.supports.currentIndexChanged.connect(self._profile_changed)
         self.scale = spin(100, 1, 1000)
         self.rotation = [spin(0, -360, 360) for _ in range(3)]
         self.offset = [spin(0, -1000, 1000) for _ in range(3)]
@@ -133,7 +136,8 @@ class Preparation(QWidget):
         form.addRow(button("Import STL or OBJ", self.open_model, "primary"))
         form.addRow(label("Onboard slicing", "heading"))
         form.addRow("Target printer", self.printer)
-        form.addRow("Onboard profile", self.profile)
+        form.addRow("Onboard Profile", self.profile)
+        form.addRow("Supports", self.supports)
         native_note = label("The printer slices your model using its commissioned profile.", "subtle")
         native_note.setWordWrap(True)
         form.addRow(native_note)
@@ -250,23 +254,38 @@ class Preparation(QWidget):
         data = self.printer.currentData()
         previous = self.profile.currentText()
         names = {profile.name for profile in data[4]} if data else set()
-        approved = tuple(name for name in ONBOARD_PROFILES if name in names)
+        approved = tuple(name for name in NATIVE_PROFILES if name in names)
         self.profile.blockSignals(True)
         self.profile.clear()
         self.profile.addItems(approved)
-        if data and data[3] in approved:
-            self.profile.setCurrentText(data[3])
-        elif previous in approved:
+        if previous in approved:
             self.profile.setCurrentText(previous)
+        elif data and data[3] in approved:
+            self.profile.setCurrentText(data[3])
         self.profile.blockSignals(False)
         needs_commissioning = bool(data and data[0] and (not approved or not data[1] or not data[2]))
         self.commission_note.setVisible(needs_commissioning)
         self.commission_button.setVisible(needs_commissioning)
+        self._refresh_supports()
+
+    def _refresh_supports(self):
+        data = self.printer.currentData()
+        available = {profile.name for profile in data[4]} if data else set()
+        previous = self.supports.currentText() if self.supports.count() else "None"
+        base = self.profile.currentText()
+        self.supports.blockSignals(True)
+        self.supports.clear()
+        for mode, suffix in SUPPORT_MODES.items():
+            if base + suffix in available:
+                self.supports.addItem(mode, base + suffix)
+        self.supports.setCurrentIndex(self.supports.findText(previous))
+        self.supports.setEnabled(bool(self.supports.count()))
+        self.supports.blockSignals(False)
         self._profile_changed()
 
     def _selected_profiles(self):
         data = self.printer.currentData()
-        chosen = self.profile.currentText()
+        chosen = self.supports.currentData()
         return tuple(profile for profile in data[4] if profile.name == chosen) if data else ()
 
     def _profile_changed(self):
@@ -425,7 +444,8 @@ class Preparation(QWidget):
             return
         choices = self._selected_profiles()
         if not choices:
-            self.notify("Select a printer with a commissioned onboard profile to queue this model")
+            self.notify("Select an available support mode" if self.supports.count() else
+                        "Select a printer with a commissioned onboard profile to queue this model")
             return
         try:
             recipient = self.email.recipient() if not self.email.isHidden() else None
@@ -437,7 +457,7 @@ class Preparation(QWidget):
         target = self.printer.currentData()[0]
         job_id = uuid4().hex
         path = self.jobs_dir / staged_name(self.stem, job_id)
-        profile = self.profile.currentText()
+        profile = choices[0].name
         def stage():
             mesh = model.transformed(*inputs)
             fitted, reasons = self._fit_profiles(mesh, choices)
@@ -556,9 +576,11 @@ class Preparation(QWidget):
         if output.suffix.lower() != ".gcode":
             output = output.with_suffix(".gcode")
         transform = self._transform()
+        variant = SUPPORT_VARIANTS.get(automatic.name) if automatic and not custom else None
         settings = SliceSettings(self.layer.value(), self.infill.value(), self.pattern.currentText(),
                                  self.walls.value(), self.hot.value(), self.speed.value(),
-                                 self.support.isChecked(), self.adhesion.currentText())
+                                 self.support.isChecked(), self.adhesion.currentText(),
+                                 support_type="buildplate" if variant and not variant[1] else "everywhere")
         self._invalidate_slice()
         revision = self.toolpath_revision
         cancel = Event()

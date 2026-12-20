@@ -10,7 +10,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from .native_supports import config_digest, support_config
-from .protocol import INCOMING, NATIVE_PROFILES, ONBOARD_PROFILES, SUPPORT_PROFILES, stl_name
+from .protocol import INCOMING, NATIVE_PROFILES, ONBOARD_PROFILES, SUPPORT_VARIANTS, stl_name
 
 TimeoutSeconds = 4
 MaxUpload = 100 * 1024 * 1024
@@ -83,13 +83,13 @@ def retrieve_onboard_profiles(transport, *, supports=False):
         except (OSError, ValueError, HTTPException) as error:
             errors[name] = str(error)
     if supports:
-        for name in SUPPORT_PROFILES:
-            stock = profiles.get(name.removesuffix(" + supports"))
+        for name, (base, everywhere) in SUPPORT_VARIANTS.items():
+            stock = profiles.get(base)
             if stock is None:
                 continue
             try:
                 candidate = transport.read_onboard_config(name)
-                if config_digest(candidate) != config_digest(support_config(stock)):
+                if config_digest(candidate) != config_digest(support_config(stock, everywhere=everywhere)):
                     raise ValueError("Preset differs from the stock configuration plus supports")
                 profiles[name] = candidate
             except (OSError, ValueError, HTTPException) as error:

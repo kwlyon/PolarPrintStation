@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.6+pi.2 — Raspberry Pi hardware test
+
+- Add opt-in onboard support presets for commissioned 17.10.11 printers. One-time provisioning on each printer preserves the stock presets. The station checks the approved preset again before print start.
+- Generate the experimental Cura machine and extruder definitions automatically after selecting a commissioned printer and preset. Legacy preview setup reads the printer's actual stock configuration. Cura exports remain for offline inspection.
+- See [the setup and compatibility guide](docs/POLAR_SLICING_COMPATIBILITY.md) for provisioning, firmware limits and the supervised support test.
+
 ## 0.4.6+pi.1 — Raspberry Pi hardware test
 
 - Add a shaded interactive 3D preview, a commissioned circular build plate, and compact model transformations.

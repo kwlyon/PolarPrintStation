@@ -1,5 +1,15 @@
 # Model preparation overhaul
 
+## Onboard supports and automatic Cura definitions
+
+- Work starts from Pi prerelease `05f0276` on `pi-arm64`. Keep changes local until the operator pushes, then publish the new Pi prerelease.
+- The read-only P3D02412 SD-card image confirmed firmware 17.10.11, four shipped profiles with `supportAngle = -1`, and a working config with an appended 60° support setting. Controller source confirms local STL jobs use only the filename to copy a config from the printer's existing config directory, then invoke the bundled legacy CuraEngine. The HTTP routes provide STL upload and read access to configs. No config upload is available.
+- Plan: provide a local helper to generate separate support variants from the actual stock files. Require retrieval and explicit approval per unit, then check the selected variant again just before dispatch. Enable only on the evidenced firmware. Create Cura definitions automatically from commissioned dimensions and stock slicer settings for experimental export. Leave physical G-code dispatch outside this work.
+- Resume with `git status -sb`, `git log -5 --oneline` and this section. Private image reads and extracted evidence live under the ignored `research/` directory. The SD-card image is `C:\Users\kwlyon\Box\eShop\3DPolarPrnterImages\P3D02412`. Use simulator and loopback tests, then prepare a separate Pi version and tag.
+- Implementation and verification: the image confirms the layer heights, 50 mm Radius placement setting and Polar-specific `G15`/`G16` sequences. `native_supports.py` generated all four build-plate-only variants from the real P3D02412 input files. Tests exercise discovery, commissioning compatibility, exact-file verification before native starts and automatic Cura generation from modern and legacy stock settings. Windows full discovery passed 105 tests with three Linux-only skips. Real CuraEngine execution of the generated preview definitions is covered by the native ARM64 CI smoke fixture and remains pending until the new branch is pushed.
+- Device work still pending: install support siblings through authorized access on a 17.10.11 printer, approve them individually and supervise the first print. Polar4 does not offer native support variants. Its experimental Cura setup fetches the actual chosen stock preset. See [POLAR_SLICING_COMPATIBILITY.md](POLAR_SLICING_COMPATIBILITY.md) for both flows.
+- Publication checkpoint: version `0.4.6+pi.2`, tag `pi-arm64-v0.4.6-r2`. After the operator pushes branch and tag, verify their commit matches, then publish a GitHub prerelease from the tag. The in-app updater follows the Pi branch and retains its full transactional test gate. The prepared-model manifest remains readable by the prior release after rollback. The older release cannot dispatch the new support preset names.
+
 ## Checkpoint
 
 - Branch: `pi-arm64`. Rollback release: `pi-arm64-v0.4.5-r2` (`209136c`). The release passed native Debian ARM64 CI. Installation of that release on the physical Pi remains a separate check.

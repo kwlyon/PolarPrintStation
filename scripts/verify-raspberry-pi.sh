@@ -86,7 +86,9 @@ test -f "$data/demo/station.sqlite3"
 "$python" - <<'PY'
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from polarprintstation.cura_profiles import automatic_cura_profile
 from polarprintstation.mesh import Mesh, write_stl
+from polarprintstation.model_profiles import NativeSlicingProfile
 from polarprintstation.slicing import SliceSettings, cura_diagnostics, run_cura
 
 # A closed 10 mm cube and a distro-provided profile for an export-only smoke test.
@@ -106,6 +108,15 @@ with TemporaryDirectory() as tmp:
                        model, output, SliceSettings(),
                        resources / "extruders/ultimaker2_extruder_0.def.json")
     assert output.stat().st_size > 0 and preview.layers and preview.travel
+    for firmware, config in (
+        ("17.10.11", None),
+        ("1.4.01", "layerThickness=200\ninitialLayerThickness=300\n"
+                  "filamentDiameter=1750\nextrusionWidth=400\nautoCenter=0\nposx=0\nposy=0\n"),
+    ):
+        native = NativeSlicingProfile("fixture", "fixture", firmware, "200 Center", "200center.cfg", 190, 140)
+        definition, extruder = automatic_cura_profile(native, config).write_definitions(Path(tmp))
+        result = run_cura("CuraEngine", definition, model, output, SliceSettings(), extruder)
+        assert result.layers and "EXPERIMENTAL PREVIEW ONLY" in output.read_text(encoding="utf-8")
 PY
 
 git clone --single-branch --branch main /tmp/station-origin.git /tmp/production

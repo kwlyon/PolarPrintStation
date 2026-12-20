@@ -9,7 +9,8 @@ from time import monotonic
 
 from .commissioning import demo_commissioning, idle_signatures
 from .firmware import adapter_for
-from .protocol import (ACTIVE, BLANK_READY, PAUSED, QUERIES, Telemetry, filename, number,
+from .native_supports import config_digest
+from .protocol import (ACTIVE, BLANK_READY, PAUSED, QUERIES, SUPPORT_FIRMWARE, SUPPORT_PROFILES, Telemetry, filename, number,
                        parse_identity, parse_mac, stl_name)
 from .simulator import SCENARIOS, Simulator
 from .transport import NativeTransport
@@ -156,7 +157,8 @@ class Snapshot:
             reasons.append(f"Firmware {self.firmware} supports diagnostics only")
         if profile is None:
             reasons.append("Commissioning is required for this printer's serial and firmware")
-        elif config not in profile.profiles:
+        elif (config not in profile.approved_profiles
+              or config in SUPPORT_PROFILES and self.firmware != SUPPORT_FIRMWARE):
             reasons.append(f"Onboard profile {config!r} is not approved for this printer")
 
         ready = profile.ready if profile else None
@@ -332,16 +334,7 @@ class PrinterWorker:
                             self.refresh_at = now + 25
                     except Exception as error:
                         self._receive(generation, "disconnected", str(error))
-                for _ in range(96):
-                    try:
-                        token, event, data, received_at = self.events.get_nowait()
-                    except Empty:
-                        break
-                    if token == generation:
-                        try:
-                            self._event(event, data, received_at)
-                        except Exception as error:
-                            self._note(f"{event}: {error}")
+                self._process_events(generation)
                 self._sync_commissioning()
                 try:
                     future, action, payload, maintenance = self.commands.get(timeout=0.08)
@@ -349,7 +342,7 @@ class PrinterWorker:
                     continue
                 if future.set_running_or_notify_cancel():
                     try:
-                        future.set_result(self._command(action, payload, maintenance))
+                        future.set_result(self._command(action, payload, maintenance, generation=generation))
                     except Exception as error:
                         future.set_exception(error)
         finally:
@@ -357,6 +350,18 @@ class PrinterWorker:
             while not self.commands.empty():
                 future, *_ = self.commands.get_nowait()
                 future.cancel()
+
+    def _process_events(self, generation):
+        for _ in range(96):
+            try:
+                token, event, data, received_at = self.events.get_nowait()
+            except Empty:
+                break
+            if token == generation:
+                try:
+                    self._event(event, data, received_at)
+                except Exception as error:
+                    self._note(f"{event}: {error}")
 
     def _temperature_fields(self, value, at, target):
         if value is None:
@@ -456,7 +461,7 @@ class PrinterWorker:
             if profile != view.commissioning:
                 self._update(commissioning=profile)
 
-    def _command(self, action, payload, maintenance):
+    def _command(self, action, payload, maintenance, *, generation=None):
         if self.stop.is_set():
             raise RuntimeError("Printer worker is stopping")
         if self.snapshot.simulated and action == "scenario" and payload in SCENARIOS:
@@ -514,6 +519,21 @@ class PrinterWorker:
             raise RuntimeError("Printer identity is already registered to another address")
         commands = validate_action(self.snapshot, action, payload, maintenance, override=override)
         if action == "start":
+            name = payload[1]
+            if name in SUPPORT_PROFILES:
+                expected = dict(self.snapshot.commissioning.support_profiles)[name]
+                identity = self.snapshot.session, self.snapshot.serial, self.snapshot.firmware
+                if config_digest(self.transport.read_onboard_config(name)) != expected:
+                    raise RuntimeError("The support preset has changed. Retrieve and approve it again.")
+                if generation is not None:
+                    self._process_events(generation)
+                self._sync_commissioning()
+                approved = self.snapshot.commissioning
+                current = self.snapshot.session, self.snapshot.serial, self.snapshot.firmware
+                if (self.stop.is_set() or current != identity or not approved
+                        or dict(approved.support_profiles).get(name) != expected):
+                    raise RuntimeError("Printer connection or support approval changed before start")
+                commands = validate_action(self.snapshot, action, payload, maintenance, override=override)
             self._update(print_reenabled=False)
         for index, (event, wire_payload) in enumerate(commands):
             try:

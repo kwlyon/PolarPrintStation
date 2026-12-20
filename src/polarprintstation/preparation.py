@@ -1,6 +1,7 @@
 """Qt model preparation and offline slicing workspace."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from uuid import uuid4
 
@@ -10,11 +11,12 @@ from PyQt5.QtWidgets import (
     QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from .cura_profiles import automatic_cura_profile
 from .mesh import read_mesh, staged_name, write_stl
 from .model_profiles import PreparedModel, model_digest
 from .model_scene import CameraView, ModelScene
 from .email_ui import EmailOptIn
-from .protocol import NATIVE_PROFILES
+from .protocol import ONBOARD_PROFILES
 from .slicing import SliceSettings, cura_diagnostics, run_cura
 from .viewport import Preview
 from .widgets import button, duration, label
@@ -29,7 +31,7 @@ def spin(value, low, high, step=1.0):
 
 
 class Preparation(QWidget):
-    def __init__(self, jobs_dir, background, queue, notify, commission):
+    def __init__(self, jobs_dir, background, queue, notify, commission, legacy_stock=None):
         super().__init__()
         self.setAcceptDrops(True)
         self.jobs_dir = jobs_dir
@@ -37,6 +39,8 @@ class Preparation(QWidget):
         self.queue = queue
         self.notify = notify
         self.commission = commission
+        self.legacy_stock = legacy_stock
+        self.cura_target = None
         self.model = None
         self.stem = ""
         self.toolpath_info = None
@@ -77,7 +81,7 @@ class Preparation(QWidget):
         self.material.addItems(("PLA example", "PETG example", "Custom"))
         self.hot = QSpinBox()
         self.hot.setRange(100, 340)
-        self.hot.setValue(195)
+        self.hot.setValue(185)
         self.speed = QSpinBox()
         self.speed.setRange(5, 300)
         self.speed.setValue(40)
@@ -90,6 +94,8 @@ class Preparation(QWidget):
         self.definition.setPlaceholderText("Cura machine definition JSON")
         self.extruder = QLineEdit()
         self.extruder.setPlaceholderText("Optional Cura extruder definition JSON")
+        self.custom_cura = QCheckBox("Use custom Cura definitions")
+        self.cura_override = QWidget()
         self.layers = QWidget()
         layer_bar = QHBoxLayout(self.layers)
         layer_bar.setContentsMargins(0, 0, 0, 0)
@@ -167,16 +173,26 @@ class Preparation(QWidget):
         export_note = label("Export and inspect G-code locally. Polar3D compatibility is unverified.", "subtle")
         export_note.setWordWrap(True)
         export_form.addRow(export_note)
-        for title, field in (("CuraEngine command", self.cura), ("Machine definition", self.definition),
-                             ("Extruder definition", self.extruder),
-                             ("Material preset", self.material), ("Layer height (mm)", self.layer),
+        self.cura_source = label("Select a specific commissioned printer for automatic definitions.", "subtle")
+        self.cura_source.setWordWrap(True)
+        export_form.addRow(self.cura_source)
+        for title, field in (("Material preset", self.material), ("Layer height (mm)", self.layer),
                              ("Infill (%)", self.infill), ("Infill pattern", self.pattern),
                              ("Perimeters", self.walls), ("Extruder (°C)", self.hot),
                              ("Speed (mm/s)", self.speed), ("Adhesion", self.adhesion)):
             export_form.addRow(title, field)
         export_form.addRow(self.support)
-        export_form.addRow(button("Choose machine definition", lambda: self.pick_definition(self.definition)))
-        export_form.addRow(button("Choose extruder definition", lambda: self.pick_definition(self.extruder)))
+        export_form.addRow(self.custom_cura)
+        override_form = QFormLayout(self.cura_override)
+        override_form.setContentsMargins(0, 0, 0, 0)
+        override_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        override_form.addRow("CuraEngine command", self.cura)
+        override_form.addRow("Machine definition", self.definition)
+        override_form.addRow(button("Choose machine definition", lambda: self.pick_definition(self.definition)))
+        override_form.addRow("Extruder definition", self.extruder)
+        override_form.addRow(button("Choose extruder definition", lambda: self.pick_definition(self.extruder)))
+        export_form.addRow(self.cura_override)
+        self.cura_override.hide()
         export_form.addRow(button("Check CuraEngine and resources", self._check_cura))
         export_form.addRow(button("Preview and profile diagnostics", self._preview_details))
         self.export_button = button("Slice and export G-code", self.export_gcode)
@@ -202,13 +218,14 @@ class Preparation(QWidget):
         for control in (self.pattern, self.material, self.adhesion):
             control.currentIndexChanged.connect(self._invalidate_slice)
         self.support.toggled.connect(self._invalidate_slice)
+        self.custom_cura.toggled.connect(self._cura_mode_changed)
 
     def _material(self, value):
         if value == "PETG example":
             self.hot.setValue(225)
             self.speed.setValue(35)
         elif value == "PLA example":
-            self.hot.setValue(195)
+            self.hot.setValue(185)
             self.speed.setValue(40)
 
     def set_printers(self, choices):
@@ -233,7 +250,7 @@ class Preparation(QWidget):
         data = self.printer.currentData()
         previous = self.profile.currentText()
         names = {profile.name for profile in data[4]} if data else set()
-        approved = tuple(name for name in NATIVE_PROFILES if name in names)
+        approved = tuple(name for name in ONBOARD_PROFILES if name in names)
         self.profile.blockSignals(True)
         self.profile.clear()
         self.profile.addItems(approved)
@@ -257,7 +274,30 @@ class Preparation(QWidget):
         choices = self._selected_profiles()
         representative = max(choices, key=lambda profile: (profile.diameter, profile.height), default=None)
         self.preview.set_plate(representative.diameter if representative else data[1] if data else 0)
+        automatic = choices[0] if data and data[0] and choices else None
+        if automatic != self.cura_target:
+            self.cura_target = automatic
+            if automatic and not self.custom_cura.isChecked():
+                if automatic.firmware != "1.4.01":
+                    self.layer.setValue(automatic_cura_profile(automatic).layer)
+                self.support.setChecked(bool(automatic.support_digest))
+        self._cura_mode_changed(self.custom_cura.isChecked())
         self._transform_changed()
+
+    def _cura_mode_changed(self, custom):
+        self.cura_override.setVisible(custom)
+        target = self.cura_target
+        if custom:
+            status = "Using the custom definitions below."
+        elif target:
+            status = (f"Automatic definitions · {target.firmware} · "
+                      f"⌀{target.diameter:g} × {target.height:g} mm")
+            if target.firmware == "1.4.01":
+                status += " · Reads stock settings from the printer"
+        else:
+            status = "Select a specific commissioned printer for automatic definitions."
+        self.cura_source.setText(status)
+        self._invalidate_slice()
 
     def set_maintenance(self, enabled):
         self.experimental.setVisible(enabled)
@@ -441,7 +481,7 @@ class Preparation(QWidget):
 
     def _check_cura(self):
         if not self.experimental.isHidden():
-            program = self.cura.text().strip()
+            program = self.cura.text().strip() if self.custom_cura.isChecked() else "CuraEngine"
             self.background(lambda: cura_diagnostics(program),
                             lambda result: self._diagnostics("CuraEngine diagnostics", result),
                             "Checking CuraEngine")
@@ -488,9 +528,27 @@ class Preparation(QWidget):
         if not self.model:
             self.notify("Import a model first")
             return
-        if not self.definition.text().strip() or not self.cura.text().strip():
-            self.notify("Choose a CuraEngine executable and machine definition first")
+        custom = self.custom_cura.isChecked()
+        definition, extruder, program = "", "", "CuraEngine"
+        automatic = self.cura_target
+        read_legacy = None
+        if custom:
+            definition, extruder, program = (field.text().strip() for field in
+                                            (self.definition, self.extruder, self.cura))
+            if not definition or not program:
+                self.notify("Choose a CuraEngine executable and machine definition first")
+                return
+        elif automatic is None:
+            self.notify("Select a specific commissioned printer and preset for Cura preview")
             return
+        elif automatic.firmware == "1.4.01":
+            try:
+                if self.legacy_stock is None:
+                    raise ValueError("Connect the legacy printer to retrieve its stock slicing preset")
+                read_legacy = self.legacy_stock(automatic)
+            except ValueError as error:
+                self.notify(str(error))
+                return
         output, _ = QFileDialog.getSaveFileName(self, "Export offline G-code", self.stem + ".gcode", "G-code (*.gcode)")
         if not output:
             return
@@ -498,8 +556,6 @@ class Preparation(QWidget):
         if output.suffix.lower() != ".gcode":
             output = output.with_suffix(".gcode")
         transform = self._transform()
-        definition, program = self.definition.text().strip(), self.cura.text().strip()
-        extruder = self.extruder.text().strip()
         settings = SliceSettings(self.layer.value(), self.infill.value(), self.pattern.currentText(),
                                  self.walls.value(), self.hot.value(), self.speed.value(),
                                  self.support.isChecked(), self.adhesion.currentText())
@@ -510,17 +566,26 @@ class Preparation(QWidget):
         self.export_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
-        temporary = self.jobs_dir / staged_name("offline", uuid4().hex)
         def export():
             try:
                 if cancel.is_set():
                     return None, "Slicing canceled"
-                write_stl(temporary, transform())
-                return run_cura(program, definition, temporary, output, settings, extruder, cancel=cancel), ""
+                with TemporaryDirectory(prefix="pps-cura-") as directory:
+                    scratch = Path(directory)
+                    model = transform()
+                    machine, nozzle = definition, extruder
+                    if not custom:
+                        profile = automatic_cura_profile(automatic, read_legacy() if read_legacy else None)
+                        model = model.transformed(offset=profile.offset, center=False, drop=False)
+                        model.validate(profile.diameter, profile.height)
+                        machine, nozzle = profile.write_definitions(scratch)
+                    if cancel.is_set():
+                        return None, "Slicing canceled"
+                    temporary = scratch / "model.stl"
+                    write_stl(temporary, model)
+                    return run_cura(program, machine, temporary, output, settings, nozzle, cancel=cancel), ""
             except Exception as error:
                 return None, str(error)
-            finally:
-                temporary.unlink(missing_ok=True)
         def ready(reply):
             self.slice_cancel = None
             self.cancel_button.hide()

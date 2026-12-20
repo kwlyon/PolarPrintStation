@@ -424,7 +424,9 @@ class GuiTest(unittest.TestCase):
                     dialog.show()
                     wait_until(lambda: dialog.save_button.isEnabled())
                     self.assertIn("MAC 02:", dialog.identity_text.text())
-                    self.assertEqual(dialog.available.keys(), dialog.profile_boxes.keys())
+                    from polarprintstation.protocol import NATIVE_PROFILES, SUPPORT_PROFILES
+                    self.assertEqual(set(dialog.available), set(NATIVE_PROFILES))
+                    self.assertTrue(all(dialog.profile_boxes[name].isHidden() for name in SUPPORT_PROFILES))
                     dialog.profile_boxes["200 Center"].setChecked(True)
                     if updating:
                         self.assertTrue(dialog.control_boxes["filament"].isChecked())

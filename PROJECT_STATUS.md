@@ -2,6 +2,8 @@
 
 ## Model preparation overhaul
 
+The next Pi candidate supports commissioned build-plate support presets on 17.10.11 and automatic experimental Cura definitions. Support presets require one-time provisioning of sibling files on each printer. The Cura generator uses the commissioned geometry and verified stock settings or a read-only stock preset from the legacy printer. Device verification and provisioning instructions are in [POLAR_SLICING_COMPATIBILITY.md](docs/POLAR_SLICING_COMPATIBILITY.md).
+
 The model preparation candidate has a shaded depth-buffer viewport, verified native profiles and integrity checks for staged STL files. Maintenance can export and inspect Cura toolpaths locally. Windows offscreen validation ran 102 tests with three platform skips. Native ARM64 deployment and physical Pi rendering benchmarks remain pending. See the [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md).
 
 ## Raspberry Pi ARM64 v0.4.5 r2

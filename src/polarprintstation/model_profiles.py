@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
-from .protocol import NATIVE_PROFILES
+from .protocol import NATIVE_PROFILES, ONBOARD_PROFILES, SUPPORT_FIRMWARE
 from .transport import MaxUpload
 
 
@@ -28,6 +28,7 @@ class NativeSlicingProfile:
     resource: str
     diameter: float
     height: float
+    support_digest: str = ""
 
 
 def native_profiles(view):
@@ -39,9 +40,13 @@ def native_profiles(view):
             or not verified.diameter or verified.diameter <= 0
             or not verified.height or verified.height <= 0):
         return ()
-    return tuple(NativeSlicingProfile(view.printer.id, view.serial.casefold(), firmware,
-                                      name, resource, verified.diameter, verified.height)
-                 for name, resource in NATIVE_REGISTRY.get(firmware, ()) if name in verified.profiles)
+    stock = tuple(NativeSlicingProfile(view.printer.id, view.serial.casefold(), firmware,
+                                       name, resource, verified.diameter, verified.height)
+                  for name, resource in NATIVE_REGISTRY.get(firmware, ()) if name in verified.profiles)
+    supports = tuple(NativeSlicingProfile(view.printer.id, view.serial.casefold(), firmware,
+                                          name, ONBOARD_PROFILES[name], verified.diameter, verified.height, digest)
+                     for name, digest in verified.support_profiles) if firmware == SUPPORT_FIRMWARE else ()
+    return stock + supports
 
 
 @dataclass(frozen=True)
@@ -56,12 +61,22 @@ class PreparedModel:
             profile in self.profiles for profile in native_profiles(view))
 
     def encode(self):
-        return json.dumps(asdict(self), separators=(",", ":"))
+        data = asdict(self)
+        # Keep the v1 manifest readable after rolling back to a build without support presets.
+        for profile in data["profiles"]:
+            digest = profile.pop("support_digest")
+            if digest:
+                profile["resource"] += "#" + digest
+        return json.dumps(data, separators=(",", ":"))
 
     @classmethod
     def decode(cls, payload):
         data = json.loads(payload)
-        data["profiles"] = tuple(NativeSlicingProfile(**profile) for profile in data["profiles"])
+        profiles = []
+        for profile in data["profiles"]:
+            profile["resource"], _, digest = profile["resource"].partition("#")
+            profiles.append(NativeSlicingProfile(**profile, support_digest=digest))
+        data["profiles"] = tuple(profiles)
         scale, angles, offset, center, drop = data["transform"]
         data["transform"] = tuple(scale), tuple(angles), tuple(offset), center, drop
         return cls(**data)

@@ -13,7 +13,7 @@ from .model_profiles import PreparedModel
 from .mail_transport import validate_address
 from .notifications import Outbox
 from .printers import Printer
-from .protocol import NATIVE_PROFILES, stl_name
+from .protocol import NATIVE_PROFILES, ONBOARD_PROFILES, stl_name
 
 OCCUPIED = ("Uploading", "Starting", "Printing", "Stop requested", "Needs review")
 TERMINAL = ("Completed", "Canceled", "Failed")
@@ -161,7 +161,7 @@ class Store:
     def add_job(self, filename, path, target, profile, job_id=None, estimate=None, filament=None, *,
                 email=None, prepared=None):
         name = stl_name(filename)
-        if profile not in NATIVE_PROFILES:
+        if profile not in ONBOARD_PROFILES:
             raise ValueError("Choose an onboard print profile")
         if not target and not path:
             raise ValueError("A printer-stored model requires a specific printer")

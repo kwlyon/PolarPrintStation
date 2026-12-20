@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from .protocol import Telemetry, native_job, parse_files
+from .protocol import SUPPORT_PROFILES, Telemetry, native_job, parse_files
 
 
 JOB_EVENTS = {
@@ -84,6 +84,11 @@ class LegacyAdapter(ModernAdapter):
 
     def files(self, data):
         return parse_files(data, relative_names=True)
+
+    def start(self, address, name, profile):
+        if profile in SUPPORT_PROFILES:
+            raise ValueError("Support presets are unverified on this firmware")
+        return super().start(address, name, profile)
 
     def job(self, action, state):
         if action == "resume" and state in LEGACY_RESUME:

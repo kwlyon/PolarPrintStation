@@ -3,7 +3,7 @@
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QGridLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit,
+    QGridLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea,
     QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -12,7 +12,7 @@ from .commissioning import (
     VERIFICATION, commissioning_identity, idle_signatures, observed_idle,
 )
 from .firmware import adapter_for
-from .protocol import BLANK_READY
+from .protocol import BLANK_READY, SUPPORT_FIRMWARE, SUPPORT_PROFILES
 from .widgets import ElidedLabel, button, label, temperature
 
 
@@ -63,16 +63,20 @@ class CommissionDialog(QDialog):
         self.profile_boxes = {}
         self.profile_labels = {}
         self.profile_view = {}
-        grid = QGridLayout()
-        for index, name in enumerate(PROFILE_ORDER):
+        profile_fields = QWidget()
+        grid = QGridLayout(profile_fields)
+        for index, name in enumerate((*PROFILE_ORDER, *SUPPORT_PROFILES)):
             approval = QCheckBox(name)
-            state = label("Awaiting discovery", "subtle")
+            state = ElidedLabel("Awaiting discovery", "subtle")
             view_button = button("Review file", lambda _, title=name: self._review(title))
             self.profile_boxes[name], self.profile_labels[name], self.profile_view[name] = approval, state, view_button
             grid.addWidget(approval, index, 0)
             grid.addWidget(state, index, 1)
             grid.addWidget(view_button, index, 2)
-        profile_layout.addLayout(grid)
+        profile_scroll = QScrollArea()
+        profile_scroll.setWidgetResizable(True)
+        profile_scroll.setWidget(profile_fields)
+        profile_layout.addWidget(profile_scroll, 1)
         self.profile_text = QPlainTextEdit()
         self.profile_text.setReadOnly(True)
         self.profile_text.setPlaceholderText("Choose Review file to inspect a retrieved profile.")
@@ -121,8 +125,9 @@ class CommissionDialog(QDialog):
             verification_layout.addWidget(check)
         verification_layout.addStretch()
         tabs.addTab(verification_page, "Verification checklist")
-        for box in self.profile_boxes.values():
-            box.toggled.connect(lambda: self.checks["native_print"].setChecked(False))
+        for name, box in self.profile_boxes.items():
+            check = "support_print" if name in SUPPORT_PROFILES else "native_print"
+            box.toggled.connect(lambda _, key=check: self.checks[key].setChecked(False))
         for field in (self.diameter, self.height):
             field.valueChanged.connect(lambda: self.checks["dimensions"].setChecked(False))
 
@@ -152,7 +157,7 @@ class CommissionDialog(QDialog):
 
     def _load(self, record):
         for name, box in self.profile_boxes.items():
-            box.setChecked(bool(record and name in record.profiles))
+            box.setChecked(bool(record and name in record.approved_profiles))
         adapter = adapter_for(record.firmware, simulated=True) if record else adapter_for("")
         for control, box in self.control_boxes.items():
             box.setChecked(bool(record and record.allows(control) and control in adapter.controls
@@ -204,6 +209,7 @@ class CommissionDialog(QDialog):
         else:
             self.telemetry_text.setText(f"Waiting for fresh job status. Extruder {actual}")
         adapter = view.adapter if view and view.firmware else adapter_for(record.firmware if record else "", simulated=True)
+        self.checks["support_print"].setVisible(bool(view and view.firmware == SUPPORT_FIRMWARE))
         for control, box in self.control_boxes.items():
             supported = control in adapter.controls
             box.setEnabled(bool(identity and supported))
@@ -221,8 +227,12 @@ class CommissionDialog(QDialog):
             self.checks["idle"].setChecked(False)
         self.refresh_button.setEnabled(bool(identity and not self.pending))
         for name, box in self.profile_boxes.items():
-            saved = bool(record and name in record.profiles)
+            saved = bool(record and name in record.approved_profiles)
             retrieved = name in self.available
+            if name in SUPPORT_PROFILES:
+                visible = bool(view and view.firmware == SUPPORT_FIRMWARE)
+                for widget in (box, self.profile_labels[name], self.profile_view[name]):
+                    widget.setVisible(visible)
             box.setEnabled(retrieved or saved)
             self.profile_view[name].setEnabled(retrieved)
             if retrieved:
@@ -277,6 +287,7 @@ class CommissionDialog(QDialog):
         self.finished_probe = False
         self.save_button.setEnabled(False)
         self.checks["native_print"].setChecked(False)
+        self.checks["support_print"].setChecked(False)
 
         def discovered(profiles, errors):
             if self.closed or self.evidence_unit != unit:
@@ -301,7 +312,9 @@ class CommissionDialog(QDialog):
             "diameter_mm": self.diameter.value() or None,
             "height_mm": self.height.value() or None,
             "max_temperature_c": record.max_temperature if record else None,
-            "profiles": [name for name, box in self.profile_boxes.items() if box.isChecked()],
+            "profiles": [name for name in PROFILE_ORDER if self.profile_boxes[name].isChecked()],
+            "requested_support_profiles": [name for name in SUPPORT_PROFILES
+                                           if self.profile_boxes[name].isChecked()],
             "controls": sorted(key for key, box in self.control_boxes.items()
                                if box.isEnabled() and box.isChecked()),
         }

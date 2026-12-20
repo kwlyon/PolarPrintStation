@@ -4,9 +4,11 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 
-from .protocol import BLANK_READY, NATIVE_PROFILES, label, number
+from .native_supports import config_digest, support_config
+from .protocol import BLANK_READY, NATIVE_PROFILES, SUPPORT_FIRMWARE, SUPPORT_PROFILES, label, number
 
 DEMO_PROFILES = tuple(NATIVE_PROFILES)
 PROFILE_ORDER = ("200 Center", "320 Center", "200 Radius", "320 Radius")
@@ -36,6 +38,7 @@ VERIFICATION = {
     "idle": "I verified this unit's identity and observed it idle with a clear plate.",
     "dimensions": "I measured the printable diameter and height and confirmed the limits above.",
     "native_print": "I reviewed the selected profiles and verified their native printing under supervision.",
+    "support_print": "I reviewed each selected support preset and will supervise its first print.",
     "controls": "I supervised a check of each selected control and confirmed its behavior.",
     "completion": "I observed this completion status after a supervised native print.",
 }
@@ -53,6 +56,11 @@ class Commissioning:
     max_temperature: float | None
     settings: frozenset
     control_protocol: str = ""
+    support_profiles: tuple = ()
+
+    @property
+    def approved_profiles(self):
+        return self.profiles + tuple(name for name, _ in self.support_profiles)
 
     def allows(self, control):
         return control in self.settings or any(
@@ -82,12 +90,20 @@ class Commissioning:
         profiles = tuple(record.get("profiles", []))
         if any(profile not in NATIVE_PROFILES for profile in profiles):
             raise ValueError("Unknown onboard profile")
+        support_profiles = record.get("support_profiles", {})
+        if (not isinstance(support_profiles, dict)
+                or support_profiles and firmware.strip() != SUPPORT_FIRMWARE
+                or any(name not in SUPPORT_PROFILES or name.removesuffix(" + supports") not in profiles
+                       or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                       for name, digest in support_profiles.items())):
+            raise ValueError("Invalid onboard support profile approval")
         limits = [number(record.get(key)) for key in ("diameter_mm", "height_mm", "max_temperature_c")]
         if any(record.get(key) is not None and (value is None or value <= 0)
                for key, value in zip(("diameter_mm", "height_mm", "max_temperature_c"), limits)):
             raise ValueError("Invalid commissioning limits")
         return cls(serial, firmware.strip(), ready, complete, profiles, *limits,
-                   frozenset(record.get("controls", [])), label(record.get("control_protocol")))
+                   frozenset(record.get("controls", [])), label(record.get("control_protocol")),
+                   tuple(sorted(support_profiles.items())))
 
 
 def read_commissioning(path: Path):
@@ -179,6 +195,13 @@ def verified_commissioning(view, identity, available, saved, draft, checked):
     if view.mac:
         record["mac"] = view.mac
     record["control_protocol"] = view.firmware
+    record["support_profiles"] = {}
+    for name in record.pop("requested_support_profiles", ()):
+        stock = available.get(name.removesuffix(" + supports"))
+        if (view.firmware != SUPPORT_FIRMWARE or name not in SUPPORT_PROFILES or stock is None
+                or name not in available or config_digest(available[name]) != config_digest(support_config(stock))):
+            raise ValueError("Retrieve and verify the installed support preset before approving it.")
+        record["support_profiles"][name] = config_digest(available[name])
     entry = Commissioning.from_record(record)
     unsupported = {control for control in CONTROL_LABELS if entry.allows(control)} - view.adapter.controls
     if unsupported:
@@ -192,6 +215,8 @@ def verified_commissioning(view, identity, available, saved, draft, checked):
     if not entry.profiles and saved is None:
         raise ValueError("Approve at least one retrieved onboard profile.")
     required = {"idle", "dimensions", "native_print"}
+    if entry.support_profiles:
+        required.add("support_print")
     if any(entry.allows(control) for control in CONTROL_LABELS):
         required.add("controls")
     if entry.allows("set_temperature") or entry.allows("heater_off"):

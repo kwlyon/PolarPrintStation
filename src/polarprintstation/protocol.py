@@ -10,6 +10,10 @@ NATIVE_PROFILES = {
     "320 Radius": "320radius.cfg", "200 Radius": "200radius.cfg",
     "320 Center": "320center.cfg", "200 Center": "200center.cfg",
 }
+SUPPORT_FIRMWARE = "17.10.11"
+SUPPORT_PROFILES = {name + " + supports": resource.removesuffix(".cfg") + "-pps-support.cfg"
+                    for name, resource in NATIVE_PROFILES.items()}
+ONBOARD_PROFILES = {**NATIVE_PROFILES, **SUPPORT_PROFILES}
 QUERIES = ("getVersion", "getStlFiles", "getNetworkStatus", "getMAC")
 INCOMING = (
     *QUERIES, "checkCamera", "statusUpdate", "temperature", "cmdResponse", "genericMessage",
@@ -205,12 +209,12 @@ class Telemetry:
 
 
 def native_job(origin, name, profile):
-    if profile not in NATIVE_PROFILES:
+    if profile not in ONBOARD_PROFILES:
         raise ValueError("Select a recognized onboard profile")
     name = stl_name(name)
     return {
         "job_id": "123",
-        "config_file": "http://127.0.0.1/files/config/" + NATIVE_PROFILES[profile],
+        "config_file": "http://127.0.0.1/files/config/" + ONBOARD_PROFILES[profile],
         "stl_file": origin + "/files/stl/" + quote(name, safe=""),
         "file_name": name,
         "isLocal": 1,

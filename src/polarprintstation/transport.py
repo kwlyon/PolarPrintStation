@@ -9,7 +9,8 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .protocol import INCOMING, NATIVE_PROFILES, stl_name
+from .native_supports import config_digest, support_config
+from .protocol import INCOMING, NATIVE_PROFILES, ONBOARD_PROFILES, SUPPORT_PROFILES, stl_name
 
 TimeoutSeconds = 4
 MaxUpload = 100 * 1024 * 1024
@@ -74,13 +75,25 @@ def upload_stl(address, path, progress, stop, port=80):
         connection.close()
 
 
-def retrieve_onboard_profiles(transport):
+def retrieve_onboard_profiles(transport, *, supports=False):
     profiles, errors = {}, {}
     for name in NATIVE_PROFILES:
         try:
             profiles[name] = transport.read_onboard_config(name)
         except (OSError, ValueError, HTTPException) as error:
             errors[name] = str(error)
+    if supports:
+        for name in SUPPORT_PROFILES:
+            stock = profiles.get(name.removesuffix(" + supports"))
+            if stock is None:
+                continue
+            try:
+                candidate = transport.read_onboard_config(name)
+                if config_digest(candidate) != config_digest(support_config(stock)):
+                    raise ValueError("Preset differs from the stock configuration plus supports")
+                profiles[name] = candidate
+            except (OSError, ValueError, HTTPException) as error:
+                errors[name] = str(error)
     return profiles, errors
 
 
@@ -94,7 +107,7 @@ class NativeTransport:
     def read_onboard_config(self, name):
         connection = HTTPConnection(self.address, port=self.port, timeout=TimeoutSeconds)
         try:
-            connection.request("GET", "/files/config/" + NATIVE_PROFILES[name])
+            connection.request("GET", "/files/config/" + ONBOARD_PROFILES[name])
             response = connection.getresponse()
             if response.status != 200:
                 raise OSError(f"Printer returned HTTP {response.status}")

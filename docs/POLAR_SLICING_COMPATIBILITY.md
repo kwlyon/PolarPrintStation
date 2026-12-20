@@ -11,13 +11,31 @@ The saved 17.10.11 and 1.4.01 browser clients both request `printFile` with an S
 | 200 Radius | `200radius.cfg` |
 | 320 Radius | `320radius.cfg` |
 
-The labels do not establish nozzle diameter, bed origins, exact kinematics, extrusion calibration, or Cura equivalents. The controllers differ in service actions, telemetry and stored-file handling. Polar4 on 1.4.01 uses the existing legacy adapter and keeps its manual status refresh and telemetry safety requirements. Both firmware versions keep their own entries in the versioned native profile registry. Each entry requires the actual reported serial and firmware, a matching commissioning record, an approved resource and positive measured dimensions. An unsupported firmware has no selectable prepared-model profile.
+The P3D02412 image confirms that the 200 and 320 presets select 0.20 and 0.32 mm layers. Its Radius presets add 50 mm to the legacy X placement setting, and its Center presets use zero. These values are scoped to 17.10.11. Polar4 on 1.4.01 uses the existing legacy adapter and keeps its manual status refresh and telemetry safety requirements. Each station profile requires the actual reported serial and firmware, a matching commissioning record, an approved resource and positive measured dimensions.
 
-The station sends the full, transformed STL only. The controller still performs native slicing. The student workflow exposes commissioned native presets without presenting local controls whose settings the controller would ignore. Experimental Cura output can be inspected or exported in maintenance mode. The queue and upload interface do not accept that output.
+The station sends the full, transformed STL only. The controller still performs native slicing. Experimental Cura output can be inspected or exported in Maintenance. The queue and upload interface do not accept that output.
+
+## Provisioning onboard supports on 17.10.11
+
+The four stock presets set `supportAngle = -1`. The working config in the image contains a 60° support override, and the local controller reads each preset from its own `/usr/share/polar3d/server/public/files/config/` directory. PolarPrintStation supports separately commissioned `+ supports` presets for 17.10.11. The firmware's STL upload route does not install config files.
+
+1. Use the read-only inspection command below to capture all four stock configs from the idle printer. Generate the variants from that capture on the station. The output must be a fresh local directory.
+
+   ```sh
+   /data/Applications/PolarPrintStation/.venv/bin/python -m polarprintstation.native_supports \
+     /path/to/captured-stock-configs /path/to/new-support-configs
+   ```
+
+2. Using authorized filesystem access to that **specific idle printer**, copy the generated `*-pps-support.cfg` siblings into `/usr/share/polar3d/server/public/files/config/` with the same read permissions as the stock files. Leave existing stock presets and firmware in place. The generator changes only the support angle. It retains build-plate-only placement and the stock spacing.
+3. In **Maintenance → Commission Printer**, retrieve the presets, review and select the `+ supports` presets alongside their stock counterparts, and confirm the support verification checkbox. Supervise the first run on a small centered overhang fixture. Then select the approved variant from **Model preparation → Onboard profile**. The station pins the approved content and checks it again before sending a start request.
+
+Polar4 requires its own controller and slicer evidence before enabling native support variants. Ordinary stock printing remains available on both firmware versions.
 
 ## Debian CuraEngine
 
-Debian Trixie provides CuraEngine 5.0 for ARM64 and installs the machine, extruder and inherited definition resources through the `cura` package. The experimental workspace searches those resources and lets a maintainer check the engine version. The installation script verifies that the package resources are present. The ARM64 smoke test uses Debian's Ultimaker 2 definitions solely as an engine and resource compatibility fixture. The distribution file list has no original Polar3D definition. Project code does not redistribute Cura resources.
+Debian Trixie provides CuraEngine 5.0 for ARM64 and installs its base definitions through the `cura` package. In Maintenance, select a specific commissioned printer and an onboard preset. The experimental workspace generates the machine and extruder definitions using the measured circular envelope. The 17.10.11 definition uses the image's 1.75 mm filament and 0.40 mm line width. For 1.4.01, PolarPrintStation reads the actual selected stock config over HTTP to obtain filament, width, first-layer height and placement. The preview assumes the original printer's 0.40 mm nozzle. Missing or unsupported legacy values stop automatic slicing. The advanced **Use custom Cura definitions** option remains available.
+
+Generated profiles are for preview and export. The native G-code in the 17.10.11 image contains `G15` and `G16` around firmware-specific start and end routines. The experimental definitions omit those routines and mark the file as preview-only. The ARM64 smoke test covers the distribution fixture and both generated profile paths. Project code does not redistribute vendor config files, G-code, or Cura resources.
 
 - [Debian ARM64 CuraEngine package](https://packages.debian.org/trixie/arm64/cura-engine)
 - [Debian Cura resource file list](https://packages.debian.org/trixie/all/cura/filelist)
@@ -37,4 +55,4 @@ Debian Trixie provides CuraEngine 5.0 for ARM64 and installs the machine, extrud
 
 2. Compare every returned configuration within and across firmware generations. Record exact differences in placement, volume, material and extrusion settings. Record which features each firmware exposes through its native interface.
 3. Acquire known-good G-code and its source STL from previous native slices, if available through authorized, read-only access. Use centered and off-center samples. Determine whether the controller or slicer applies the cartesian-to-polar transform. Compare homing, start/end sequences, axes and coordinates, travel, extrusion modes, temperature parameters and machine-specific command support.
-4. Build and verify separate local machine/extruder definitions only after those comparisons. Any new device-side compatibility test requires explicit approval. No physical print has been initiated as part of this work.
+4. Verify local machine/extruder definitions for execution only after those comparisons. Any new device-side compatibility test requires explicit approval. No physical print has been initiated as part of this work.

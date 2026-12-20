@@ -37,7 +37,7 @@ from .mesh import read_mesh, staged_name, write_stl
 from .model_profiles import checked_upload, native_profiles
 from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
-from .protocol import ACTIVE
+from .protocol import ACTIVE, SUPPORT_FIRMWARE
 from .simulator import SCENARIOS, Simulator
 from .storage import FINISHED, OCCUPIED, Store, TERMINAL, make_printers, printer_address
 from .station_lock import station_lock
@@ -220,7 +220,7 @@ class Window(QMainWindow):
         self.dashboard_columns = 0
         self.stack.addWidget(dashboard)
         self.prep = Preparation(self.jobs_dir, self.background, self._add_staged, self.notice,
-                                self._commission_printer)
+                                self._commission_printer, self._legacy_cura_stock)
         self.stack.addWidget(self.prep)
         queue = QWidget()
         queue_layout = QVBoxLayout(queue)
@@ -596,6 +596,13 @@ class Window(QMainWindow):
                                  native_profiles(view)))
             for view in self.views.values() if view.printer.enabled])
 
+    def _legacy_cura_stock(self, profile):
+        view = self.views.get(profile.printer)
+        if not view or not view.online or profile not in native_profiles(view):
+            raise ValueError("Connect the commissioned legacy printer to retrieve its stock slicing preset")
+        transport = NativeTransport(view.printer.address)
+        return lambda: transport.read_onboard_config(profile.name)
+
     def _render(self):
         if self.closing:
             return
@@ -789,7 +796,7 @@ class Window(QMainWindow):
             return "Needs onboard profiles"
         if not saved.diameter or not saved.height:
             return "Needs measured dimensions"
-        return f"Commissioned · {len(saved.profiles)} profiles"
+        return f"Commissioned · {len(saved.approved_profiles)} profiles"
 
     def _commission_printer(self, key, parent=None):
         if key not in self.views:
@@ -802,7 +809,8 @@ class Window(QMainWindow):
         def probe(done):
             view = self.views[key]
             transport = self.simulated[key] if self.demo else NativeTransport(view.printer.address)
-            self.background(lambda: retrieve_onboard_profiles(transport), lambda result: done(*result),
+            self.background(lambda: retrieve_onboard_profiles(transport, supports=view.firmware == SUPPORT_FIRMWARE),
+                            lambda result: done(*result),
                             "Retrieving onboard profiles")
 
         dialog = CommissionDialog(
@@ -964,7 +972,7 @@ class Window(QMainWindow):
             if not name:
                 self.notice("Select an STL from the stored files")
                 return
-            approved = view.commissioning.profiles if view.commissioning else ()
+            approved = view.commissioning.approved_profiles if view.commissioning else ()
             if not approved:
                 self._commission_printer(key)
                 return
@@ -1077,7 +1085,7 @@ class Window(QMainWindow):
             self.start_reasons.setPlainText(details)
         self.start_reasons.setVisible(bool(details))
         self.queue_commission.setVisible(bool(pending and not can_start and any(
-            not self.views[key].commissioning or job.profile not in self.views[key].commissioning.profiles
+            not self.views[key].commissioning or job.profile not in self.views[key].commissioning.approved_profiles
             or job.local_path and not (self.views[key].commissioning.diameter and self.views[key].commissioning.height)
             for key in options)))
         self.queue_buttons["Retry"].setEnabled(bool(job and (self.maintenance or job.state in {"Failed", "Canceled"})))

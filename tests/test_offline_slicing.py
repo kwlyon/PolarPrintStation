@@ -90,6 +90,7 @@ class OfflineSlicingTest(unittest.TestCase):
                     widget.export_gcode()
                     choose.assert_not_called()
                     widget.set_maintenance(True)
+                    widget.custom_cura.setChecked(True)
                     widget.export_gcode()
                 _, ready, _ = callbacks.pop()
                 cancellation = widget.slice_cancel

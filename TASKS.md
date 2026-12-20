@@ -1,5 +1,8 @@
 # Tasks
 
+- [x] Audit the old model preview, native slicing evidence and Pi baseline.
+- [ ] Implement the model preparation overhaul using the persistent milestone plan in `docs/MODEL_PREPARATION_PROGRESS.md`.
+
 - [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
 - [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.
 - [x] Reflow the Pi dashboard and verify compact Qt screens and dialogs in offscreen tests.

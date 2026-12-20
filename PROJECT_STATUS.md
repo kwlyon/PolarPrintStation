@@ -1,5 +1,9 @@
 # Project status
 
+## Model preparation overhaul
+
+The [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md) records the sampled wireframe rendering defect, the last released Pi rollback point, the native slicing evidence, and the staged implementation plan.
+
 ## Raspberry Pi ARM64 v0.4.5 r2
 
 The physical station rejected r1 when Qt segfaulted during the offscreen GUI suite. The [investigation log](docs/PI_QT_UPDATE_INVESTIGATION.md) records the baseline, confirmed lifetime defects, and on-device diagnostics. The replacement shares one test QApplication, disposes widgets on the GUI thread, and closes the worker signal bridge before destroying the window. Next, verify native ARM64 and retry on the physical station.

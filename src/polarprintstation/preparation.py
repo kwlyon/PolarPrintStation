@@ -1,95 +1,21 @@
 """Qt model preparation and offline slicing workspace."""
 
-from math import cos, pi, sin
 from pathlib import Path
 from uuid import uuid4
 
-from PyQt5.QtCore import QPointF, Qt, QUrl
-from PyQt5.QtGui import QColor, QPainter, QPen, QPolygonF
+from PyQt5.QtCore import QTimer, QUrl
 from PyQt5.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLineEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
+    QLineEdit, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .mesh import read_mesh, staged_name, write_stl
+from .model_scene import CameraView, ModelScene
 from .email_ui import EmailOptIn
 from .protocol import NATIVE_PROFILES
 from .slicing import SliceSettings, run_cura
+from .viewport import Preview
 from .widgets import button, duration, label
-
-
-class Preview(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.setMinimumSize(320, 260)
-        self.facets = ()
-        self.diameter = 0
-        self.toolpath = ()
-        self.yaw = -0.62
-        self.previous = None
-
-    def mousePressEvent(self, event):
-        self.previous = event.x()
-
-    def mouseMoveEvent(self, event):
-        if self.previous is not None:
-            self.yaw += (event.x() - self.previous) * 0.012
-            self.previous = event.x()
-            self.update()
-
-    def mouseReleaseEvent(self, event):
-        self.previous = None
-
-    def paintEvent(self, event):
-        draw = QPainter(self)
-        draw.setRenderHint(QPainter.Antialiasing)
-        draw.fillRect(self.rect(), QColor("#0b141d"))
-        if not self.facets and not self.toolpath:
-            draw.setPen(QColor("#9eb3c8"))
-            draw.drawText(self.rect(), Qt.AlignCenter, "Import a model to preview it")
-            return
-        if self.toolpath:
-            self._draw_path(draw)
-            return
-        c, s = cos(self.yaw), sin(self.yaw)
-
-        def project(point):
-            x, y, z = point
-            return x * c - y * s, (x * s + y * c) * 0.5 - 0.87 * z
-
-        radius = self.diameter / 2
-        surface = ([project((radius * cos(i * pi / 32), radius * sin(i * pi / 32), 0))
-                    for i in range(64)] if radius else [])
-        projected = [tuple(project(point) for point in face) for face in self.facets]
-        points = [*surface, *(point for face in projected for point in face)]
-        min_x, max_x = min(x for x, y in points), max(x for x, y in points)
-        min_y, max_y = min(y for x, y in points), max(y for x, y in points)
-        zoom = min((self.width() - 36) / max(1, max_x - min_x),
-                   (self.height() - 48) / max(1, max_y - min_y))
-        cx = (self.width() - zoom * (min_x + max_x)) / 2
-        cy = (self.height() - zoom * (min_y + max_y)) / 2
-
-        def polygon(points):
-            return QPolygonF([QPointF(cx + x * zoom, cy + y * zoom) for x, y in points])
-
-        if surface:
-            draw.setBrush(QColor("#142e39"))
-            draw.setPen(QPen(QColor("#3c6876"), 1))
-            draw.drawPolygon(polygon(surface))
-        draw.setBrush(Qt.NoBrush)
-        draw.setPen(QPen(QColor("#6cdfce"), 0.7))
-        for face in projected:
-            draw.drawPolygon(polygon(face))
-
-    def _draw_path(self, draw):
-        xs = [value for x, y, nx, ny in self.toolpath for value in (x, nx)]
-        ys = [value for x, y, nx, ny in self.toolpath for value in (y, ny)]
-        zoom = min((self.width() - 36) / max(1, max(xs) - min(xs)),
-                   (self.height() - 36) / max(1, max(ys) - min(ys)))
-        cx, cy = self.width() / 2 - zoom * (min(xs) + max(xs)) / 2, self.height() / 2 + zoom * (min(ys) + max(ys)) / 2
-        draw.setPen(QPen(QColor("#6cdfce"), 1))
-        for x, y, nx, ny in self.toolpath:
-            draw.drawLine(QPointF(cx + x * zoom, cy - y * zoom), QPointF(cx + nx * zoom, cy - ny * zoom))
 
 
 def spin(value, low, high, step=1.0):
@@ -112,6 +38,11 @@ class Preparation(QWidget):
         self.model = None
         self.stem = ""
         self.toolpath_info = None
+        self.load_revision = 0
+        self.preview_revision = 0
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.timeout.connect(self.refresh_preview)
         self.preview = Preview()
         self.description = label("No model loaded", "subtle")
         self.description.setWordWrap(True)
@@ -121,8 +52,11 @@ class Preparation(QWidget):
         self.scale = spin(100, 1, 1000)
         self.rotation = [spin(0, -360, 360) for _ in range(3)]
         self.offset = [spin(0, -1000, 1000) for _ in range(3)]
-        self.center = QCheckBox("Center and place on plate")
+        self.center = QCheckBox("Center XY")
         self.center.setChecked(True)
+        self.drop = QCheckBox("Drop onto plate")
+        self.drop.setChecked(True)
+        self.axis_scale = [spin(100, 1, 1000) for _ in range(3)]
         self.layer = spin(0.20, 0.05, 0.8, 0.02)
         self.infill = QSpinBox()
         self.infill.setRange(0, 100)
@@ -157,6 +91,15 @@ class Preparation(QWidget):
         body = QHBoxLayout()
         left = QVBoxLayout()
         left.addWidget(self.preview, 1)
+        view_bar = QHBoxLayout()
+        self.camera_view = QComboBox()
+        self.camera_view.addItems(CameraView.views)
+        self.camera_view.currentTextChanged.connect(self.preview.set_view)
+        view_bar.addWidget(self.camera_view)
+        view_bar.addWidget(button("Fit view", self.preview.fit))
+        view_bar.addWidget(button("Reset view", self._reset_view))
+        view_bar.addStretch()
+        left.addLayout(view_bar)
         left.addWidget(self.description)
         left.addWidget(self.layer_view)
         body.addLayout(left, 6)
@@ -175,11 +118,22 @@ class Preparation(QWidget):
         form.addRow(self.commission_note)
         form.addRow(self.commission_button)
         form.addRow("Scale (%)", self.scale)
-        for axis, rotation, offset in zip("XYZ", self.rotation, self.offset):
-            form.addRow(f"Rotate {axis} (°)", rotation)
-            form.addRow(f"Offset {axis} (mm)", offset)
-        form.addRow(self.center)
-        form.addRow(button("Update model preview", self.refresh_preview))
+        transforms = QGridLayout()
+        for column, axis in enumerate("XYZ", 1):
+            transforms.addWidget(label(axis, "subtle"), 0, column)
+            transforms.setColumnStretch(column, 1)
+        for row, (title, fields) in enumerate((("Rotate (°)", self.rotation), ("Offset (mm)", self.offset),
+                                               ("Axis scale (%)", self.axis_scale)), 1):
+            transforms.addWidget(label(title), row, 0)
+            for column, field in enumerate(fields, 1):
+                field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+                transforms.addWidget(field, row, column)
+        form.addRow(transforms)
+        placement = QHBoxLayout()
+        placement.addWidget(self.center)
+        placement.addWidget(self.drop)
+        form.addRow(placement)
+        form.addRow(button("Reset model transforms", self._reset_transform))
         self.email = EmailOptIn()
         self.email.hide()
         form.addRow(self.email)
@@ -204,6 +158,10 @@ class Preparation(QWidget):
         panel.setWidget(settings)
         body.addWidget(panel, 5)
         layout.addLayout(body)
+        for field in (self.scale, *self.axis_scale, *self.rotation, *self.offset):
+            field.valueChanged.connect(self._transform_changed)
+        self.center.toggled.connect(self._transform_changed)
+        self.drop.toggled.connect(self._transform_changed)
 
     def _material(self, value):
         if value == "PETG example":
@@ -233,7 +191,7 @@ class Preparation(QWidget):
 
     def _bed_changed(self):
         data = self.printer.currentData()
-        self.preview.diameter = data[1] if data else 0
+        self.preview.set_plate(data[1] if data else 0)
         previous = self.profile.currentText()
         approved = data[4] if data else ()
         self.profile.clear()
@@ -245,7 +203,7 @@ class Preparation(QWidget):
         needs_commissioning = bool(data and data[0] and (not approved or not data[1] or not data[2]))
         self.commission_note.setVisible(needs_commissioning)
         self.commission_button.setVisible(needs_commissioning)
-        self.preview.update()
+        self._transform_changed()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
@@ -264,43 +222,79 @@ class Preparation(QWidget):
             self.load_model(Path(name))
 
     def load_model(self, path):
+        self.load_revision += 1
+        revision = self.load_revision
+        self.model = None
+        self.preview.set_model(None)
+        self._transform_changed()
         def ready(mesh):
+            if revision != self.load_revision:
+                return
             self.model, self.stem = mesh, path.stem
             self.toolpath_info = None
             self.layer_view.clear()
             self.layer_view.addItem("Model view", None)
-            self.refresh_preview()
+            self.refresh_preview(fit=True)
         self.background(lambda: read_mesh(path), ready, "Loading model")
 
     def _transform(self):
         if not self.model:
             raise ValueError("Import a model first")
         mesh = self.model
-        inputs = (self.scale.value() / 100, tuple(field.value() for field in self.rotation),
-                  tuple(field.value() for field in self.offset), self.center.isChecked())
+        scale = tuple(self.scale.value() * field.value() / 10_000 for field in self.axis_scale)
+        inputs = (scale, tuple(field.value() for field in self.rotation),
+                  tuple(field.value() for field in self.offset), self.center.isChecked(),
+                  self.drop.isChecked())
         return lambda: mesh.transformed(*inputs)
 
-    def refresh_preview(self):
+    def _reset_transform(self):
+        self.scale.setValue(100)
+        for field in self.axis_scale:
+            field.setValue(100)
+        for field in (*self.rotation, *self.offset):
+            field.setValue(0)
+        self.center.setChecked(True)
+        self.drop.setChecked(True)
+
+    def _transform_changed(self):
+        self.preview_revision += 1
+        self.toolpath_info = None
+        self.layer_view.clear()
+        self.layer_view.addItem("Model view", None)
+        if self.model:
+            self.refresh_timer.start(120)
+
+    def _reset_view(self):
+        self.camera_view.setCurrentText("Isometric")
+        self.preview.set_view("Isometric")
+
+    def refresh_preview(self, checked=False, *, fit=False):
         if not self.model:
             return
+        self.refresh_timer.stop()
+        self.preview_revision += 1
+        revision = self.preview_revision
         transform = self._transform()
         bed = self.printer.currentData()
         def calculate():
             mesh = transform()
             result = ""
+            warning = False
             if bed and bed[1] and bed[2]:
                 try:
                     mesh.validate(bed[1], bed[2])
                     result = "Fits selected build volume"
                 except ValueError as error:
                     result = str(error)
-            return mesh.facets[::max(1, (len(mesh.facets) + 1999) // 2000)], mesh.dimensions, result
+                    warning = True
+            return ModelScene.from_mesh(mesh), mesh.dimensions, result, warning
         def ready(data):
-            faces, size, result = data
-            self.preview.facets = faces
+            if revision != self.preview_revision:
+                return
+            scene, size, result, warning = data
+            self.preview.set_model(scene, warning, fit=fit)
             self.layer_view.setCurrentIndex(0)
-            self.preview.toolpath = ()
-            self.preview.update()
+            self.preview.set_toolpath(())
             self.description.setText(f"{self.stem}  ·  {' × '.join(f'{value:.2f}' for value in size)} mm"
                                      + (f"  ·  {result}" if result else ""))
         self.background(calculate, ready, "Updating model preview")
@@ -378,5 +372,4 @@ class Preparation(QWidget):
 
     def _show_layer(self):
         layer = self.layer_view.currentData()
-        self.preview.toolpath = self.toolpath_info.layers.get(layer, ()) if self.toolpath_info else ()
-        self.preview.update()
+        self.preview.set_toolpath(self.toolpath_info.layers.get(layer, ()) if self.toolpath_info else ())

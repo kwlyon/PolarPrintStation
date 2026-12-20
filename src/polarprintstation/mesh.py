@@ -46,30 +46,38 @@ class Mesh:
         if not diameter or not height or diameter <= 0 or height <= 0:
             raise ValueError("A measured circular build volume is required")
         low, high = self.bounds
-        if low[2] < -1e-4 or high[2] > height + 1e-4:
+        if low[2] < -1e-4:
+            raise ValueError("Model extends below the build plate")
+        if high[2] > height + 1e-4:
             raise ValueError(f"Model extends outside the build height of {height:g} mm")
         if any(hypot(x, y) > diameter / 2 + 1e-4 for facet in self.facets for x, y, z in facet):
             raise ValueError(f"Model extends outside the circular plate of diameter {diameter:g} mm")
 
-    def transformed(self, scale=1.0, angles=(0, 0, 0), offset=(0, 0, 0), center=True):
-        if not isfinite(scale) or not 0 < scale <= 10:
-            raise ValueError("Scale must be greater than zero and at most 1000%")
+    def transformed(self, scale=1.0, angles=(0, 0, 0), offset=(0, 0, 0), center=True, drop=None):
+        scales = (scale,) * 3 if isinstance(scale, (int, float)) else scale
+        if len(scales) != 3 or any(not isfinite(factor) or not 0 < factor <= 10 for factor in scales):
+            raise ValueError("Each model scale must be greater than zero and at most 1000%")
         if any(not isfinite(value) for value in (*angles, *offset)):
             raise ValueError("Model transforms must be finite")
         cx, cy, cz = (cos(radians(value)) for value in angles)
         sx, sy, sz = (sin(radians(value)) for value in angles)
 
         def rotate(point):
-            x, y, z = point
+            x, y, z = (value * factor for value, factor in zip(point, scales))
             y, z = y * cx - z * sx, y * sx + z * cx
             x, z = x * cy + z * sy, -x * sy + z * cy
-            return ((x * cz - y * sz) * scale, (x * sz + y * cz) * scale, z * scale)
+            return x * cz - y * sz, x * sz + y * cz, z
 
         transformed = Mesh(tuple(tuple(rotate(point) for point in facet) for facet in self.facets))
-        if center:
+        if drop is None:
+            drop = center
+        if center or drop:
             low, high = transformed.bounds
-            offset = (offset[0] - (low[0] + high[0]) / 2,
-                      offset[1] - (low[1] + high[1]) / 2, offset[2] - low[2])
+            if center:
+                offset = (offset[0] - (low[0] + high[0]) / 2,
+                          offset[1] - (low[1] + high[1]) / 2, offset[2])
+            if drop:
+                offset = (*offset[:2], offset[2] - low[2])
         if not any(offset):
             return transformed
         return Mesh(tuple(tuple((x + offset[0], y + offset[1], z + offset[2]) for x, y, z in facet)

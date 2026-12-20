@@ -2,7 +2,7 @@
 
 ## Model preparation overhaul
 
-The [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md) records the sampled wireframe rendering defect, the last released Pi rollback point, the native slicing evidence, and the staged implementation plan.
+The [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md) records the sampled wireframe defect, the new shaded depth-buffer preview, the last released rollback point and native slicing evidence. The Windows offscreen suite ran 95 tests with three platform skips. Native ARM64 and physical Pi performance are pending.
 
 ## Raspberry Pi ARM64 v0.4.5 r2
 

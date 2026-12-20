@@ -3,7 +3,7 @@
 ## Checkpoint
 
 - Branch: `pi-arm64`. Rollback release: `pi-arm64-v0.4.5-r2` (`209136c`). The release passed native Debian ARM64 CI. Installation of that release on the physical Pi remains a separate check.
-- Current phase: investigation completed for the current preview and native queue API. Rendering implementation next.
+- Current phase: solid software preview and compact transforms implemented. Next, add evidence-backed printer resolution, gate experimental slicing and protect staged jobs. OpenGL acceleration is still under evaluation.
 - Production `main`, firmware, printer network and physical prints are outside the development work.
 
 ## Findings
@@ -24,4 +24,11 @@
 
 ## Resume
 
-Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read this file and `AGENTS.md`. Continue at phase 2 with `src/polarprintstation/preparation.py`, `mesh.py`, and their tests. Run the simulator and offscreen tests without contacting live printers. Update this file after each independently tested commit.
+Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read this file and `AGENTS.md`. Continue with native profile resolution and a maintenance-only Cura workspace, then queue provenance and native ARM64 checks. Run the simulator and offscreen tests without contacting live printers. Update this file after each independently tested commit.
+
+## Rendering and transforms checkpoint
+
+- `model_scene.py` builds shaded surfaces with generated normals, a circular grid and coordinate axes, and a software depth buffer. The fallback clusters connected geometry independently per component and leaves the full mesh intact. `viewport.py` adds orbit, pan, zoom, standard views and fit. `preparation.py` debounces transform changes, rejects obsolete import and geometry results, and displays failed volume validation. `mesh.py` separates XY centering, Z placement and axis scaling.
+- NumPy supplies vectorized geometry and depth operations. The fresh Pi installer explicitly installs Debian's system package, and the candidate declares its Python dependency.
+- Desktop measurement only: on Windows, an artificial 9,800-face tiled surface prepared to 1,152 display faces in 61 ms. Median software raster times over ten views were 29.4 ms at 340 × 250 and 33.6 ms at 560 × 400. This does not establish Pi performance or performance for a detailed mechanical mesh.
+- Windows offscreen discovery ran 95 tests with 92 passes and three platform-dependent skips. New cases cover occlusion in both draw orders, preserving detached components, camera isolation, and the placement transform. The compact screen test caught a scroll regression from the transform grid. Constraining its axis columns fixed it.

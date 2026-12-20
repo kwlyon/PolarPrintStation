@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.6+pi.1 — Raspberry Pi hardware test
+
+- Add a shaded interactive 3D preview, a commissioned circular build plate, and compact model transformations.
+- Resolve onboard presets from verified printer identity and commissioning. Preserve prepared files and compatible printer configurations across restarts.
+- Add cancellable maintenance-only Cura export with layer previews. Student jobs use the printers’ native STL workflow.
+- The Windows suite passed with three Linux-only skips. ARM64 installation, rollback, and rendering performance on the physical Pi are part of this hardware test. The updater runs its full transactional test gate before activation.
+
 ## 0.4.5+pi.2
 
 - Make offscreen Qt test shutdown deterministic and prevent retired workers from sending signals to closed windows.

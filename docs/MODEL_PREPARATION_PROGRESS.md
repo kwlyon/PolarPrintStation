@@ -5,6 +5,7 @@
 - Branch: `pi-arm64`. Rollback release: `pi-arm64-v0.4.5-r2` (`209136c`). The release passed native Debian ARM64 CI. Installation of that release on the physical Pi remains a separate check.
 - Current phase: software preview, the native preparation workflow, prepared job integrity and experimental offline slicing have passed desktop tests. The remaining release gates are native ARM64 deployment, physical Pi GUI and timing checks, and firmware evidence for any move beyond native STL dispatch.
 - Production `main`, firmware, printer network and physical prints are outside the development work.
+- The operator authorized advancing the Pi channel for hands-on validation. Version `0.4.6+pi.1` is the hardware-test candidate and retains the transactional test gate. Keep `0.4.5+pi.2` available for rollback.
 
 ## Findings
 
@@ -54,7 +55,7 @@ Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read thi
    ```
 
 4. Software-only benchmark on Windows AMD64 used a 9,800-face synthetic tiled surface and 32 measured 340-pixel-wide interactive frames. It retained 1,152 preview faces, and the raster stage took 32.0 ms median and 47.0 ms at p95, excluding Qt paint and composition. That measures this desktop and fixture. The Pi remains unmeasured. If its software timings miss roughly 33 ms per interactive frame, evaluate the VBO prototype on the hardware and test context creation, repeated show/hide and close, both Qt platform plugins in use, and fallback after GL initialization failure before integrating it into the station.
-5. Capture the profiling and deployment results here. Update the Pi version and publish only after the candidate meets the release criteria. The Windows sandbox cannot resolve GitHub from the command line and has no ARM64 Linux runtime or Pi session.
+5. Capture the profiling and deployment results here. The Windows sandbox has no ARM64 Linux runtime or Pi session. Treat the first publication as a hardware-test prerelease and record the station results before marking it production-ready.
 
 ## Candidate release notes
 

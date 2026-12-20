@@ -39,6 +39,11 @@ fi
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends ca-certificates git python3-venv python3-pyqt5 \
     qtwayland5 xwayland cura-engine cura xdg-user-dirs tzdata python3-numpy
+command -v CuraEngine >/dev/null || fail "The cura-engine package did not provide CuraEngine."
+resources=/usr/share/cura/resources
+[ -r "$resources/definitions/fdmprinter.def.json" ] &&
+    [ -r "$resources/definitions/fdmextruder.def.json" ] && [ -d "$resources/extruders" ] ||
+    fail "The cura package did not provide its machine and extruder definition resources."
 
 for path in /data /data/Applications; do
     if [ ! -d "$path" ]; then

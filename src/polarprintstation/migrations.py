@@ -43,7 +43,13 @@ MIGRATIONS[2] = (
     )""",
     "CREATE INDEX notification_schedule ON notifications(state, due)",
 )
-SCHEMA_VERSION = 2
+MIGRATIONS[3] = (
+    """CREATE TABLE prepared_models (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        manifest TEXT NOT NULL
+    )""",
+)
+SCHEMA_VERSION = 3
 
 
 def schema_version(connection):

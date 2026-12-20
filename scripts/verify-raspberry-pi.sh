@@ -87,7 +87,7 @@ test -f "$data/demo/station.sqlite3"
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from polarprintstation.mesh import Mesh, write_stl
-from polarprintstation.slicing import SliceSettings, run_cura
+from polarprintstation.slicing import SliceSettings, cura_diagnostics, run_cura
 
 # A closed 10 mm cube and a distro-provided profile for an export-only smoke test.
 vertices = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0),
@@ -97,6 +97,7 @@ faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
 mesh = Mesh(tuple(tuple(vertices[i] for i in triangle) for a, b, c, d in faces
                   for triangle in ((a, b, c), (a, c, d))))
 resources = Path("/usr/share/cura/resources")
+print(cura_diagnostics("CuraEngine"))
 with TemporaryDirectory() as tmp:
     model = Path(tmp) / "box.stl"
     output = Path(tmp) / "box.gcode"
@@ -104,7 +105,7 @@ with TemporaryDirectory() as tmp:
     preview = run_cura("CuraEngine", resources / "definitions/ultimaker2.def.json",
                        model, output, SliceSettings(),
                        resources / "extruders/ultimaker2_extruder_0.def.json")
-    assert output.stat().st_size > 0 and preview.layers
+    assert output.stat().st_size > 0 and preview.layers and preview.travel
 PY
 
 git clone --single-branch --branch main /tmp/station-origin.git /tmp/production

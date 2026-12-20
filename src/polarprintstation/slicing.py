@@ -1,12 +1,46 @@
 """Export-only CuraEngine integration. Slicer output has no printer route."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import math
 import os
 import re
+from shutil import which
 import subprocess
 import tempfile
+from time import monotonic
+
+
+CURA_RESOURCES = Path("/usr/share/cura/resources")
+PREVIEW_MOVES = 200_000
+
+
+class SliceCanceled(RuntimeError):
+    pass
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise SliceCanceled("Slicing canceled")
+
+
+def _executable(command):
+    program = which(command)
+    if not program:
+        raise ValueError("CuraEngine is unavailable. Install the cura-engine and cura packages or check the command.")
+    return program
+
+
+def cura_diagnostics(executable):
+    program = _executable(executable)
+    result = subprocess.run([program, "help"], capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=8, stdin=subprocess.DEVNULL, check=False)
+    version = re.search(r"Cura(?:_Steam|\s*)Engine\s+version\s+([^\s]+)", result.stdout + result.stderr, re.I)
+    if not version:
+        raise RuntimeError("The selected engine did not report a CuraEngine version.")
+    installed = all((CURA_RESOURCES / folder).is_dir() for folder in ("definitions", "extruders"))
+    resources = f"Resources at {CURA_RESOURCES}" if installed else "Distribution resources were not found."
+    return f"CuraEngine {version[1]}\n{program}\n{resources}"
 
 
 @dataclass(frozen=True)
@@ -52,7 +86,9 @@ def cura_command(executable, definition, model, output, settings, extruder=None)
     return [*command, "-l", str(model.resolve())]
 
 
-def run_cura(executable, definition, model, output, settings, extruder=None):
+def run_cura(executable, definition, model, output, settings, extruder=None, *, cancel=None):
+    _check_cancel(cancel)
+    executable = _executable(executable)
     output = Path(output)
     if not output.is_absolute():
         output = output.resolve()
@@ -64,17 +100,39 @@ def run_cura(executable, definition, model, output, settings, extruder=None):
         search = [str(Path(definition).resolve().parent)]
         if extruder:
             search.append(str(Path(extruder).resolve().parent))
+        search.extend(str(CURA_RESOURCES / folder) for folder in ("definitions", "extruders")
+                      if (CURA_RESOURCES / folder).is_dir())
         if previous:
             search.append(previous)
         env["CURA_ENGINE_SEARCH_PATH"] = os.pathsep.join(search)
         with tempfile.TemporaryFile() as log:
-            result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                    timeout=180, check=False, stdin=subprocess.DEVNULL)
-            if result.returncode or not target.is_file() or not target.stat().st_size:
+            with subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL) as process:
+                try:
+                    deadline = monotonic() + 180
+                    while process.poll() is None:
+                        _check_cancel(cancel)
+                        if monotonic() >= deadline:
+                            raise RuntimeError("CuraEngine exceeded the three-minute slicing limit.")
+                        try:
+                            process.wait(timeout=0.15)
+                        except subprocess.TimeoutExpired:
+                            continue
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+            _check_cancel(cancel)
+            if process.returncode or not target.is_file() or not target.stat().st_size:
                 log.seek(max(0, log.tell() - 1800))
                 message = log.read().decode(errors="replace").strip()
                 raise RuntimeError(f"CuraEngine did not produce G-code. {message}")
-        preview = inspect_toolpath(target)
+        preview = inspect_toolpath(target, cancel=cancel)
+        _check_cancel(cancel)
         target.replace(output)
         return preview
 
@@ -84,9 +142,12 @@ class Toolpath:
     seconds: float | None
     filament_mm: float | None
     layers: dict
+    travel: dict = field(default_factory=dict)
+    layer_numbers: tuple = ()
+    truncated: bool = False
 
 
-def inspect_toolpath(path):
+def inspect_toolpath(path, *, cancel=None):
     seconds = filament = None
     layer = 0
     absolute = True
@@ -94,9 +155,13 @@ def inspect_toolpath(path):
     x = y = z = e = 0.0
     moves = 0
     layers = {}
+    travel = {}
+    layer_numbers = set()
     parser = re.compile(r"([XYZE])\s*(-?(?:\d+(?:\.\d*)?|\.\d+))", re.I)
     with Path(path).open(encoding="utf-8", errors="replace") as stream:
-        for line in stream:
+        for line_number, line in enumerate(stream):
+            if line_number % 1024 == 0:
+                _check_cancel(cancel)
             if line.startswith(";LAYER:"):
                 try:
                     layer = int(line.split(":", 1)[1])
@@ -121,7 +186,7 @@ def inspect_toolpath(path):
             elif command == "G92":
                 fields = {axis: float(value) for axis, value in parser.findall(line)}
                 x, y, z, e = (fields.get(axis, old) for axis, old in zip("XYZE", (x, y, z, e)))
-            elif command in {"G0", "G1"} and moves < 100000:
+            elif command in {"G0", "G1"}:
                 fields = {axis: float(value) for axis, value in parser.findall(line)}
                 if any(not math.isfinite(value) or abs(value) > 1e7 for value in fields.values()):
                     continue
@@ -129,8 +194,11 @@ def inspect_toolpath(path):
                     fields[axis] + (0 if mode else old) if axis in fields else old
                     for axis, old, mode in zip("XYZE", (x, y, z, e),
                                                 (absolute, absolute, absolute, extrusion_absolute)))
-                if ne > e and (nx != x or ny != y):
-                    layers.setdefault(layer, []).append((x, y, nx, ny))
+                if nx != x or ny != y:
+                    layer_numbers.add(layer)
+                    if moves < PREVIEW_MOVES:
+                        (layers if ne > e else travel).setdefault(layer, []).append((x, y, nx, ny))
                     moves += 1
                 x, y, z, e = nx, ny, nz, ne
-    return Toolpath(seconds, filament, layers)
+    return Toolpath(seconds, filament, layers, travel=travel, layer_numbers=tuple(sorted(layer_numbers)),
+                    truncated=moves > PREVIEW_MOVES)

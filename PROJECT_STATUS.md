@@ -2,7 +2,7 @@
 
 ## Model preparation overhaul
 
-The [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md) records the sampled wireframe defect, the new shaded depth-buffer preview, the last released rollback point and native slicing evidence. The Windows offscreen suite ran 95 tests with three platform skips. Native ARM64 and physical Pi performance are pending.
+The model preparation candidate has a shaded depth-buffer viewport, verified native profiles and integrity checks for staged STL files. Maintenance can export and inspect Cura toolpaths locally. Windows offscreen validation ran 101 tests with three platform skips. Native ARM64 deployment and physical Pi rendering benchmarks remain pending. See the [development checkpoint](docs/MODEL_PREPARATION_PROGRESS.md).
 
 ## Raspberry Pi ARM64 v0.4.5 r2
 

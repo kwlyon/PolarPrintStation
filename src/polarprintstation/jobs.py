@@ -53,9 +53,12 @@ class Dispatch:
                 reasons.append("Measured build diameter and height are required for local STL jobs")
             if Path(job.local_path).name != job.filename:
                 reasons.append("Saved STL name does not match the queued filename")
+            prepared = self.store.prepared_model(job.id)
+            if prepared is not None and not prepared.allows(view):
+                reasons.append("Printer configuration differs from the approved prepared model")
         return reasons
 
-    def begin(self, job, key, *, override=None, maintenance=False):
+    def begin(self, job, key, *, override=None, maintenance=False, snapshot_dir=None):
         if override is not None and not maintenance:
             raise RuntimeError("Print Anyway requires Maintenance mode")
         reasons = self.start_blockers(job, key, override=override)
@@ -63,7 +66,9 @@ class Dispatch:
             raise RuntimeError(". ".join(reasons))
         snapshot = self.snapshots[key]
         if job.local_path:
-            path = Path(job.local_path)
+            if self.store.prepared_model(job.id) is not None and snapshot_dir is None:
+                raise ValueError("The prepared model must pass the upload integrity check")
+            path = Path(snapshot_dir.name) / job.filename if snapshot_dir is not None else Path(job.local_path)
             if stl_name(path.name) != job.filename:
                 raise ValueError("The saved STL no longer matches the queued filename")
             # Geometry was checked before queueing. Recheck against this particular bed in
@@ -74,8 +79,14 @@ class Dispatch:
         self.changed()
         if job.local_path:
             revision = snapshot.files_revision
+            def uploaded(error):
+                try:
+                    if snapshot_dir is not None:
+                        snapshot_dir.cleanup()
+                finally:
+                    self._upload_finished(job, revision, override, error)
             self._issue_dispatch(key, "upload", (path, lambda percent: None), override,
-                                 lambda error: self._upload_finished(job, revision, override, error))
+                                 uploaded)
         else:
             self._start(job, override)
 
@@ -162,6 +173,9 @@ class Dispatch:
         if job.state == "Uploading":
             if revision is not None and view.files_revision > revision and job.filename in view.files:
                 try:
+                    prepared = self.store.prepared_model(job.id)
+                    if prepared is not None and not prepared.allows(view):
+                        raise ValueError("Printer configuration changed during upload")
                     validate_action(view, "start", (job.filename, job.profile),
                                     maintenance=override is not None, override=override)
                 except (ValueError, RuntimeError) as error:

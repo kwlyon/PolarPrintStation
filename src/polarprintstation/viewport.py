@@ -3,7 +3,7 @@
 from time import monotonic
 
 import numpy as np
-from PyQt5.QtCore import QPointF, Qt
+from PyQt5.QtCore import QLineF, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter, QPen
 from PyQt5.QtWidgets import QWidget
 
@@ -18,6 +18,7 @@ class Preview(QWidget):
         self.diameter = 0
         self.plate = ()
         self.toolpath = ()
+        self.travel = ()
         self.warning = False
         self.camera = CameraView()
         self.previous = None
@@ -40,12 +41,12 @@ class Preview(QWidget):
             self.plate = plate_surfaces(diameter)
             self.fit()
 
-    def set_toolpath(self, segments):
-        self.toolpath = segments
+    def set_toolpath(self, segments, travel=()):
+        self.toolpath, self.travel = segments, travel
         self.redraw()
 
     def fit(self):
-        self.camera.fit(self.scene.bounds if self.scene else None, self.diameter)
+        self.camera.fit(self.scene.bounds if self.scene else None, self.diameter if self.scene is None else 0)
         self.redraw()
 
     def set_view(self, name):
@@ -94,7 +95,7 @@ class Preview(QWidget):
 
     def paintEvent(self, event):
         draw = QPainter(self)
-        if self.toolpath:
+        if self.toolpath or self.travel:
             self._draw_path(draw)
             return
         if self.scene is None and not self.plate:
@@ -116,13 +117,16 @@ class Preview(QWidget):
 
     def _draw_path(self, draw):
         draw.fillRect(self.rect(), QColor("#0b141d"))
-        segments = np.asarray(self.toolpath)
+        segments = np.concatenate(tuple(np.asarray(group) for group in (self.travel, self.toolpath) if group))
         points = segments.reshape(-1, 2)
         lower, upper = points.min(axis=0), points.max(axis=0)
         scale = min((self.width() - 36) / max(1, upper[0] - lower[0]),
                     (self.height() - 36) / max(1, upper[1] - lower[1]))
-        cx, cy = (lower + upper) / 2
-        draw.setPen(QPen(QColor("#6cdfce"), 1))
-        for x, y, nx, ny in segments:
-            draw.drawLine(QPointF(self.width() / 2 + (x - cx) * scale, self.height() / 2 - (y - cy) * scale),
-                          QPointF(self.width() / 2 + (nx - cx) * scale, self.height() / 2 - (ny - cy) * scale))
+        projected = (points - (lower + upper) / 2) * (scale, -scale) + (self.width() / 2, self.height() / 2)
+        lines = [QLineF(*coords) for coords in projected.reshape(-1, 4)]
+        for group, color, title, x in ((lines[:len(self.travel)], "#8196ad", "Travel", 16),
+                                       (lines[len(self.travel):], "#6cdfce", "Extrusion", 78)):
+            draw.setPen(QPen(QColor(color), 1))
+            if group:
+                draw.drawLines(group)
+            draw.drawText(x, 20, title)

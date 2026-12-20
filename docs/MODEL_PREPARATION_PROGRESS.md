@@ -3,7 +3,7 @@
 ## Checkpoint
 
 - Branch: `pi-arm64`. Rollback release: `pi-arm64-v0.4.5-r2` (`209136c`). The release passed native Debian ARM64 CI. Installation of that release on the physical Pi remains a separate check.
-- Current phase: solid software preview and compact transforms implemented. Next, add evidence-backed printer resolution, gate experimental slicing and protect staged jobs. OpenGL acceleration is still under evaluation.
+- Current phase: software preview, the native preparation workflow, prepared job integrity and experimental offline slicing have passed desktop tests. The remaining release gates are native ARM64 deployment, physical Pi GUI and timing checks, and firmware evidence for any move beyond native STL dispatch.
 - Production `main`, firmware, printer network and physical prints are outside the development work.
 
 ## Findings
@@ -24,7 +24,7 @@
 
 ## Resume
 
-Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read this file and `AGENTS.md`. Continue with native profile resolution and a maintenance-only Cura workspace, then queue provenance and native ARM64 checks. Run the simulator and offscreen tests without contacting live printers. Update this file after each independently tested commit.
+Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read this file and `AGENTS.md`. Rerun `QT_QPA_PLATFORM=offscreen python -X faulthandler -m unittest discover -s tests -v` in an installed candidate or a source checkout with `PYTHONPATH=src`. For the native gate on an ARM64 runner, use the existing Debian Trixie container workflow and `scripts/verify-raspberry-pi.sh`. It builds, installs, runs full discovery repeatedly, checks the distro slicer with a fixture, updates, and rolls back against a disposable Git origin. Populate the actual Pi checks below before advancing the upstream Pi branch. The installed updater follows that branch's HEAD.
 
 ## Rendering and transforms checkpoint
 
@@ -32,3 +32,31 @@ Inspect `git status -sb` and `git log -5 --oneline` in this repository. Read thi
 - NumPy supplies vectorized geometry and depth operations. The fresh Pi installer explicitly installs Debian's system package, and the candidate declares its Python dependency.
 - Desktop measurement only: on Windows, an artificial 9,800-face tiled surface prepared to 1,152 display faces in 61 ms. Median software raster times over ten views were 29.4 ms at 340 × 250 and 33.6 ms at 560 × 400. This does not establish Pi performance or performance for a detailed mechanical mesh.
 - Windows offscreen discovery ran 95 tests with 92 passes and three platform-dependent skips. New cases cover occlusion in both draw orders, preserving detached components, camera isolation, and the placement transform. The compact screen test caught a scroll regression from the transform grid. Constraining its axis columns fixed it.
+
+## Profiles, offline slicing and queue checkpoint
+
+- `model_profiles.py` resolves each approved onboard resource from the controller-reported serial and firmware and the commissioned dimensions. The unspecified-printer option checks all candidates and saves only those that fit. The corresponding signed-off configuration and transform persist with the job in the schema 3 `prepared_models` table. Upgrading keeps old jobs and email preferences. The stored digest is checked before confirmation and again while copying the exact approved bytes for asynchronous upload. Queue dispatch rechecks compatibility again before asking the printer to start. Retries preserve the prepared job's provenance.
+- `preparation.py`, `viewport.py`, and `slicing.py` keep operator Cura controls in Maintenance. Cura exports atomically, supports cancellation, and discards stale preview results when the model, printer or settings change. Its layer slider distinguishes travel from extrusion and shows duration and filament estimates where the file provides them. The preview caps recorded moves and labels omitted layer previews on oversized toolpaths. No local G-code is routed to a printer.
+- No verified original Polar3D Cura machine or extruder definition was found. The Pi installer checks Debian's common files, and the ARM64 test smoke slices with the Debian Ultimaker fixture. The student interface therefore offers native presets. Individual layer height, infill, perimeter, support, adhesion, speed and temperature settings are available only for experimental offline Cura slicing. See [POLAR_SLICING_COMPATIBILITY.md](POLAR_SLICING_COMPATIBILITY.md) for firmware evidence and remaining checks.
+- New regression cases in `test_model_profiles.py` and `test_offline_slicing.py` use temporary data, injected firmware observations, a child process in place of Cura and Qt offscreen. The complete Windows AMD64 suite ran twice at 101 tests, with 98 passes and three Linux-only skips on each run. Expanded checks cover stale slice results, stopping a running child process, troubleshooting Cura failure, profile mismatch during upload, tampering, durable job provenance and maintenance access. The prior release's ARM64 results apply only to that release.
+
+## Raspberry Pi verification and rendering benchmarks
+
+1. Run native Debian ARM64 build, install, repeated discovery, demo startup, Cura export and transactional rollback through the Pi workflow in a disposable environment. Confirm the schema 2 to 3 migration with a test copy of the database and verify that both a staged STL and an opted-in queue job survive rollback rehearsal.
+2. On the physical Pi desktop, use a candidate checkout and separate demo data, with the station resolution at 1024 × 768. Import a small printable fixture and a large representative mechanical part. Exercise orbit, pan, zoom, fit, each standard view, transforms, preset selection and queue staging in demo mode. Check controls in the compact Maintenance panel. An authorized read-only controller check can proceed independently using the compatibility report.
+3. From the candidate checkout, run the software benchmark on both models. Use the measured plate diameter. Run the OpenGL benchmark from the same graphical session with `python3-opengl` available in the test environment. It uses a separate Qt process with an interleaved VBO and multisampling request so driver problems cannot affect the station application. Use the hardware renderer name, p95 and median swap intervals to distinguish hardware acceleration from a software GL driver.
+
+   ```sh
+   .venv/bin/python scripts/benchmark-model-preview.py /path/to/model.stl --backend software --diameter 190
+   .venv/bin/python scripts/benchmark-model-preview.py /path/to/model.stl --backend opengl --diameter 190
+   ```
+
+4. Software-only benchmark on Windows AMD64 used a 9,800-face synthetic tiled surface and 32 measured 340-pixel-wide interactive frames. It retained 1,152 preview faces, and the raster stage took 32.0 ms median and 47.0 ms at p95, excluding Qt paint and composition. That measures this desktop and fixture. The Pi remains unmeasured. If its software timings miss roughly 33 ms per interactive frame, evaluate the VBO prototype on the hardware and test context creation, repeated show/hide and close, both Qt platform plugins in use, and fallback after GL initialization failure before integrating it into the station.
+5. Capture the profiling and deployment results here. Update the Pi version and publish only after the candidate meets the release criteria. The Windows sandbox cannot resolve GitHub from the command line and has no ARM64 Linux runtime or Pi session.
+
+## Candidate release notes
+
+- Added a solid interactive mesh preview with shading, depth and a commissioned circular build plate. Added separate XYZ rotation, translation and scaling, automatic centering and plate placement.
+- Added verified native profile selection and durable compatibility and integrity checks for prepared queue jobs.
+- Added maintenance-only offline CuraEngine diagnostics, cancellation and layer-by-layer extrusion and travel previews.
+- Native Cura definitions and local Polar3D G-code dispatch remain gated by firmware evidence. Pi desktop performance and on-device installation still require verification.

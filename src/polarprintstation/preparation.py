@@ -1,19 +1,21 @@
 """Qt model preparation and offline slicing workspace."""
 
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
-from PyQt5.QtCore import QTimer, QUrl
+from PyQt5.QtCore import Qt, QTimer, QUrl
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
-    QLineEdit, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .mesh import read_mesh, staged_name, write_stl
+from .model_profiles import PreparedModel, model_digest
 from .model_scene import CameraView, ModelScene
 from .email_ui import EmailOptIn
 from .protocol import NATIVE_PROFILES
-from .slicing import SliceSettings, run_cura
+from .slicing import SliceSettings, cura_diagnostics, run_cura
 from .viewport import Preview
 from .widgets import button, duration, label
 
@@ -38,6 +40,8 @@ class Preparation(QWidget):
         self.model = None
         self.stem = ""
         self.toolpath_info = None
+        self.toolpath_revision = 0
+        self.slice_cancel = None
         self.load_revision = 0
         self.preview_revision = 0
         self.refresh_timer = QTimer(self)
@@ -49,6 +53,7 @@ class Preparation(QWidget):
         self.printer = QComboBox()
         self.profile = QComboBox()
         self.printer.currentIndexChanged.connect(self._bed_changed)
+        self.profile.currentIndexChanged.connect(self._profile_changed)
         self.scale = spin(100, 1, 1000)
         self.rotation = [spin(0, -360, 360) for _ in range(3)]
         self.offset = [spin(0, -1000, 1000) for _ in range(3)]
@@ -83,9 +88,19 @@ class Preparation(QWidget):
         self.definition.setPlaceholderText("Cura machine definition JSON")
         self.extruder = QLineEdit()
         self.extruder.setPlaceholderText("Optional Cura extruder definition JSON")
-        self.layer_view = QComboBox()
-        self.layer_view.addItem("Model view", None)
-        self.layer_view.currentIndexChanged.connect(self._show_layer)
+        self.layers = QWidget()
+        layer_bar = QHBoxLayout(self.layers)
+        layer_bar.setContentsMargins(0, 0, 0, 0)
+        layer_bar.addWidget(button("Model view", lambda: self.layer_view.setValue(0)))
+        self.layer_view = QSlider(Qt.Horizontal)
+        self.layer_view.valueChanged.connect(self._show_layer)
+        self.layer_status = label("", "subtle")
+        layer_bar.addWidget(self.layer_view, 1)
+        layer_bar.addWidget(self.layer_status)
+        self.layers.hide()
+        self.slice_summary = label("", "subtle")
+        self.slice_summary.setWordWrap(True)
+        self.slice_summary.hide()
         layout = QVBoxLayout(self)
         layout.addWidget(label("Model preparation", "title"))
         body = QHBoxLayout()
@@ -101,7 +116,8 @@ class Preparation(QWidget):
         view_bar.addStretch()
         left.addLayout(view_bar)
         left.addWidget(self.description)
-        left.addWidget(self.layer_view)
+        left.addWidget(self.layers)
+        left.addWidget(self.slice_summary)
         body.addLayout(left, 6)
         settings = QWidget()
         form = QFormLayout(settings)
@@ -110,6 +126,9 @@ class Preparation(QWidget):
         form.addRow(label("Onboard slicing", "heading"))
         form.addRow("Target printer", self.printer)
         form.addRow("Onboard profile", self.profile)
+        native_note = label("The printer slices your model using its commissioned profile.", "subtle")
+        native_note.setWordWrap(True)
+        form.addRow(native_note)
         self.commission_note = label("Approve an onboard profile and verify the build volume for this printer.", "subtle")
         self.commission_note.setWordWrap(True)
         self.commission_button = button("Commission Printer", lambda: self.commission(self.printer.currentData()[0]))
@@ -138,21 +157,33 @@ class Preparation(QWidget):
         self.email.hide()
         form.addRow(self.email)
         form.addRow(button("Add onboard job to queue", self.stage_model, "primary"))
-        form.addRow(label("Offline G-code export", "heading"))
-        export_note = label("Uses the settings below. Output stays on this workstation.", "subtle")
+        self.experimental = QWidget()
+        export_form = QFormLayout(self.experimental)
+        export_form.setContentsMargins(0, 8, 0, 0)
+        export_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        export_form.addRow(label("Experimental offline slicing", "heading"))
+        export_note = label("Export and inspect G-code locally. Polar3D compatibility is unverified.", "subtle")
         export_note.setWordWrap(True)
-        form.addRow(export_note)
+        export_form.addRow(export_note)
         for title, field in (("CuraEngine command", self.cura), ("Machine definition", self.definition),
                              ("Extruder definition", self.extruder),
                              ("Material preset", self.material), ("Layer height (mm)", self.layer),
                              ("Infill (%)", self.infill), ("Infill pattern", self.pattern),
                              ("Perimeters", self.walls), ("Extruder (°C)", self.hot),
                              ("Speed (mm/s)", self.speed), ("Adhesion", self.adhesion)):
-            form.addRow(title, field)
-        form.addRow(self.support)
-        form.addRow(button("Choose machine definition", lambda: self.pick_definition(self.definition)))
-        form.addRow(button("Choose extruder definition", lambda: self.pick_definition(self.extruder)))
-        form.addRow(button("Slice and export G-code", self.export_gcode))
+            export_form.addRow(title, field)
+        export_form.addRow(self.support)
+        export_form.addRow(button("Choose machine definition", lambda: self.pick_definition(self.definition)))
+        export_form.addRow(button("Choose extruder definition", lambda: self.pick_definition(self.extruder)))
+        export_form.addRow(button("Check CuraEngine and resources", self._check_cura))
+        export_form.addRow(button("Preview and profile diagnostics", self._preview_details))
+        self.export_button = button("Slice and export G-code", self.export_gcode)
+        self.cancel_button = button("Cancel slicing", self._cancel_slice)
+        self.cancel_button.hide()
+        export_form.addRow(self.export_button)
+        export_form.addRow(self.cancel_button)
+        form.addRow(self.experimental)
+        self.experimental.hide()
         panel = QScrollArea()
         panel.setWidgetResizable(True)
         panel.setWidget(settings)
@@ -162,6 +193,13 @@ class Preparation(QWidget):
             field.valueChanged.connect(self._transform_changed)
         self.center.toggled.connect(self._transform_changed)
         self.drop.toggled.connect(self._transform_changed)
+        for control in (self.cura, self.definition, self.extruder):
+            control.textChanged.connect(self._invalidate_slice)
+        for control in (self.infill, self.layer, self.walls, self.hot, self.speed):
+            control.valueChanged.connect(self._invalidate_slice)
+        for control in (self.pattern, self.material, self.adhesion):
+            control.currentIndexChanged.connect(self._invalidate_slice)
+        self.support.toggled.connect(self._invalidate_slice)
 
     def _material(self, value):
         if value == "PETG example":
@@ -175,7 +213,7 @@ class Preparation(QWidget):
         selected = self.printer.currentData()
         current = [(self.printer.itemText(index), self.printer.itemData(index))
                    for index in range(self.printer.count())]
-        approved = tuple(name for name in NATIVE_PROFILES if any(name in data[4] for _, data in choices))
+        approved = tuple(profile for _, data in choices for profile in data[4])
         desired = [("Next compatible printer", ("", 0, 0, "", approved)), *choices]
         if current == desired:
             return
@@ -191,19 +229,38 @@ class Preparation(QWidget):
 
     def _bed_changed(self):
         data = self.printer.currentData()
-        self.preview.set_plate(data[1] if data else 0)
         previous = self.profile.currentText()
-        approved = data[4] if data else ()
+        names = {profile.name for profile in data[4]} if data else set()
+        approved = tuple(name for name in NATIVE_PROFILES if name in names)
+        self.profile.blockSignals(True)
         self.profile.clear()
         self.profile.addItems(approved)
         if data and data[3] in approved:
             self.profile.setCurrentText(data[3])
         elif previous in approved:
             self.profile.setCurrentText(previous)
+        self.profile.blockSignals(False)
         needs_commissioning = bool(data and data[0] and (not approved or not data[1] or not data[2]))
         self.commission_note.setVisible(needs_commissioning)
         self.commission_button.setVisible(needs_commissioning)
+        self._profile_changed()
+
+    def _selected_profiles(self):
+        data = self.printer.currentData()
+        chosen = self.profile.currentText()
+        return tuple(profile for profile in data[4] if profile.name == chosen) if data else ()
+
+    def _profile_changed(self):
+        data = self.printer.currentData()
+        choices = self._selected_profiles()
+        representative = max(choices, key=lambda profile: (profile.diameter, profile.height), default=None)
+        self.preview.set_plate(representative.diameter if representative else data[1] if data else 0)
         self._transform_changed()
+
+    def set_maintenance(self, enabled):
+        self.experimental.setVisible(enabled)
+        if not enabled:
+            self._invalidate_slice()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
@@ -231,20 +288,18 @@ class Preparation(QWidget):
             if revision != self.load_revision:
                 return
             self.model, self.stem = mesh, path.stem
-            self.toolpath_info = None
-            self.layer_view.clear()
-            self.layer_view.addItem("Model view", None)
             self.refresh_preview(fit=True)
         self.background(lambda: read_mesh(path), ready, "Loading model")
 
-    def _transform(self):
-        if not self.model:
-            raise ValueError("Import a model first")
-        mesh = self.model
+    def _transform_inputs(self):
         scale = tuple(self.scale.value() * field.value() / 10_000 for field in self.axis_scale)
-        inputs = (scale, tuple(field.value() for field in self.rotation),
-                  tuple(field.value() for field in self.offset), self.center.isChecked(),
-                  self.drop.isChecked())
+        return (scale, tuple(field.value() for field in self.rotation),
+                tuple(field.value() for field in self.offset), self.center.isChecked(), self.drop.isChecked())
+
+    def _transform(self):
+        mesh, inputs = self.model, self._transform_inputs()
+        if mesh is None:
+            raise ValueError("Import a model first")
         return lambda: mesh.transformed(*inputs)
 
     def _reset_transform(self):
@@ -258,9 +313,7 @@ class Preparation(QWidget):
 
     def _transform_changed(self):
         self.preview_revision += 1
-        self.toolpath_info = None
-        self.layer_view.clear()
-        self.layer_view.addItem("Model view", None)
+        self._invalidate_slice()
         if self.model:
             self.refresh_timer.start(120)
 
@@ -275,12 +328,18 @@ class Preparation(QWidget):
         self.preview_revision += 1
         revision = self.preview_revision
         transform = self._transform()
+        choices = self._selected_profiles()
         bed = self.printer.currentData()
         def calculate():
             mesh = transform()
             result = ""
             warning = False
-            if bed and bed[1] and bed[2]:
+            if choices:
+                fitted, reasons = self._fit_profiles(mesh, choices)
+                warning = not fitted
+                result = ("Fits selected build volume" if len(choices) == 1 else
+                          f"Fits {len(fitted)} of {len(choices)} approved printers") if fitted else reasons[0]
+            elif bed and bed[1] and bed[2]:
                 try:
                     mesh.validate(bed[1], bed[2])
                     result = "Fits selected build volume"
@@ -293,8 +352,6 @@ class Preparation(QWidget):
                 return
             scene, size, result, warning = data
             self.preview.set_model(scene, warning, fit=fit)
-            self.layer_view.setCurrentIndex(0)
-            self.preview.set_toolpath(())
             self.description.setText(f"{self.stem}  ·  {' × '.join(f'{value:.2f}' for value in size)} mm"
                                      + (f"  ·  {result}" if result else ""))
         self.background(calculate, ready, "Updating model preview")
@@ -303,7 +360,8 @@ class Preparation(QWidget):
         if not self.model:
             self.notify("Import a model first")
             return
-        if not self.profile.currentText():
+        choices = self._selected_profiles()
+        if not choices:
             self.notify("Select a printer with a commissioned onboard profile to queue this model")
             return
         try:
@@ -312,27 +370,98 @@ class Preparation(QWidget):
             self.notify(str(error))
             self.email.address.setFocus()
             return
-        transform = self._transform()
-        target, diameter, height, _, _ = self.printer.currentData()
+        model, inputs = self.model, self._transform_inputs()
+        target = self.printer.currentData()[0]
         job_id = uuid4().hex
         path = self.jobs_dir / staged_name(self.stem, job_id)
         profile = self.profile.currentText()
         def stage():
-            mesh = transform()
-            if diameter and height:
-                mesh.validate(diameter, height)
+            mesh = model.transformed(*inputs)
+            fitted, reasons = self._fit_profiles(mesh, choices)
+            if not fitted:
+                raise ValueError(reasons[0] if len(choices) == 1 else
+                                 "Model does not fit any approved printer with the selected profile")
             write_stl(path, mesh)
-            return path
-        self.background(stage, lambda output: self.queue(output, target, profile, job_id, email=recipient),
-                        "Preparing onboard STL")
-        self.email.reset()
+            try:
+                return PreparedModel(model_digest(path), fitted, inputs)
+            except OSError:
+                path.unlink(missing_ok=True)
+                raise
+        def ready(prepared):
+            try:
+                self.queue(path, target, profile, job_id, email=recipient, prepared=prepared)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            self.email.reset()
+        self.background(stage, ready, "Preparing onboard STL")
+
+    @staticmethod
+    def _fit_profiles(mesh, choices):
+        volumes = {}
+        for profile in choices:
+            volume = profile.diameter, profile.height
+            if volume not in volumes:
+                try:
+                    mesh.validate(*volume)
+                except ValueError as error:
+                    volumes[volume] = str(error)
+                else:
+                    volumes[volume] = ""
+        return (tuple(profile for profile in choices if not volumes[profile.diameter, profile.height]),
+                tuple(reason for reason in volumes.values() if reason))
 
     def pick_definition(self, field):
         name, _ = QFileDialog.getOpenFileName(self, "Choose Cura machine definition", "", "Machine definition (*.json)")
         if name:
             field.setText(name)
 
+    def _check_cura(self):
+        if not self.experimental.isHidden():
+            program = self.cura.text().strip()
+            self.background(lambda: cura_diagnostics(program),
+                            lambda result: self._diagnostics("CuraEngine diagnostics", result),
+                            "Checking CuraEngine")
+
+    def _preview_details(self):
+        if self.experimental.isHidden():
+            return
+        scene = self.preview.scene
+        profiles = self._selected_profiles()
+        details = [f"Software depth rendering · Last scene frame {self.preview.frame_ms:.1f} ms"]
+        if scene:
+            details.append(f"{len(scene.fallback.faces):,} displayed faces · {len(scene.full.faces):,} total")
+        details.extend(f"{profile.firmware} · {profile.resource} · ⌀{profile.diameter:g} × {profile.height:g} mm"
+                       for profile in profiles)
+        self._diagnostics("Preview and profile diagnostics", "\n".join(dict.fromkeys(details)))
+
+    def _diagnostics(self, title, details):
+        if self.experimental.isHidden():
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(title)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dialog.setText(details)
+        dialog.exec_()
+
+    def _cancel_slice(self):
+        if self.slice_cancel is not None:
+            self.slice_cancel.set()
+            self.cancel_button.setEnabled(False)
+
+    def _invalidate_slice(self):
+        self.toolpath_revision += 1
+        self._cancel_slice()
+        if self.toolpath_info is not None:
+            self.toolpath_info = None
+            self.layers.hide()
+            self.slice_summary.hide()
+            self.preview.set_toolpath(())
+
     def export_gcode(self):
+        if self.experimental.isHidden() or self.slice_cancel is not None:
+            return
         if not self.model:
             self.notify("Import a model first")
             return
@@ -351,25 +480,54 @@ class Preparation(QWidget):
         settings = SliceSettings(self.layer.value(), self.infill.value(), self.pattern.currentText(),
                                  self.walls.value(), self.hot.value(), self.speed.value(),
                                  self.support.isChecked(), self.adhesion.currentText())
+        self._invalidate_slice()
+        revision = self.toolpath_revision
+        cancel = Event()
+        self.slice_cancel = cancel
+        self.export_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
         temporary = self.jobs_dir / staged_name("offline", uuid4().hex)
         def export():
             try:
+                if cancel.is_set():
+                    return None, "Slicing canceled"
                 write_stl(temporary, transform())
-                return run_cura(program, definition, temporary, output, settings, extruder)
+                return run_cura(program, definition, temporary, output, settings, extruder, cancel=cancel), ""
+            except Exception as error:
+                return None, str(error)
             finally:
                 temporary.unlink(missing_ok=True)
-        def ready(result):
+        def ready(reply):
+            self.slice_cancel = None
+            self.cancel_button.hide()
+            self.export_button.setEnabled(True)
+            result, error = reply
+            if error:
+                self.notify(error)
+                return
+            if revision != self.toolpath_revision:
+                return
             self.toolpath_info = result
-            self.layer_view.clear()
-            self.layer_view.addItem("Model view", None)
-            for layer in sorted(result.layers):
-                self.layer_view.addItem(f"Toolpath layer {layer}", layer)
-            if self.layer_view.count() > 1:
-                self.layer_view.setCurrentIndex(1)
+            self.layer_view.setRange(0, len(result.layer_numbers))
+            self.layer_view.setValue(1 if result.layer_numbers else 0)
+            self._show_layer()
+            self.layers.setVisible(bool(result.layer_numbers))
             material = f"{result.filament_mm:g} mm filament" if result.filament_mm is not None else "Filament unavailable"
-            self.description.setText(f"Exported {output.name} · {duration(result.seconds)} estimated · {material}")
+            estimate = f"{duration(result.seconds)} estimated" if result.seconds is not None else "Duration unavailable"
+            self.slice_summary.setText(f"{output.name} · {estimate} · {material}"
+                                       + (" · Preview limited" if result.truncated else ""))
+            self.slice_summary.show()
         self.background(export, ready, "Running CuraEngine")
 
-    def _show_layer(self):
-        layer = self.layer_view.currentData()
-        self.preview.set_toolpath(self.toolpath_info.layers.get(layer, ()) if self.toolpath_info else ())
+    def _show_layer(self, *_):
+        result, index = self.toolpath_info, self.layer_view.value()
+        if not result or not index:
+            self.preview.set_toolpath(())
+            self.layer_status.setText("Model")
+            return
+        layer = result.layer_numbers[index - 1]
+        extrusion, travel = result.layers.get(layer, ()), result.travel.get(layer, ())
+        self.preview.set_toolpath(extrusion, travel)
+        self.layer_status.setText(f"Layer {index} / {len(result.layer_numbers)}"
+                                  + ("" if extrusion or travel else " · Preview unavailable"))

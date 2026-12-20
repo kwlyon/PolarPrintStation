@@ -142,6 +142,10 @@ class ResponsiveUiTest(unittest.TestCase):
 
         window = self.window
         self.show_at(1008, 700)
+        window.nav[1].click()
+        self.settle()
+        self.assertTrue(window.prep.experimental.isHidden())
+        self.assertTrue(window.prep.definition.isHidden() or not window.prep.definition.isVisible())
         with patch.object(QInputDialog, "getText", return_value=("operator passphrase", True)):
             window.mode.click()
         self.settle()

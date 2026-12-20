@@ -1,7 +1,10 @@
 # Tasks
 
 - [x] Audit the old model preview, native slicing evidence and Pi baseline.
-- [ ] Implement the model preparation overhaul using the persistent milestone plan in `docs/MODEL_PREPARATION_PROGRESS.md`.
+- [x] Implement the solid viewport, model transforms, verified native profiles and prepared STL checks.
+- [x] Add maintenance-only Cura diagnostics, cancellation and layer previews.
+- [ ] Verify the model preparation candidate on native ARM64 and benchmark the physical Pi at 1024 × 768.
+- [ ] Compare controller configurations and known-good G-code before enabling local Polar3D slicing.
 
 - [x] Audit ARM64 dependencies and isolate the Pi deployment from production.
 - [x] Scope the dependency gate to PolarPrintStation and create the Pi desktop shortcut.

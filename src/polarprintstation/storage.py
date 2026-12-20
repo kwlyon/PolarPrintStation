@@ -9,6 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 from .migrations import migrate
+from .model_profiles import PreparedModel
 from .mail_transport import validate_address
 from .notifications import Outbox
 from .printers import Printer
@@ -153,12 +154,20 @@ class Store:
             """, (printer_id,)).fetchone()
         return Job(**dict(row)) if row else None
 
-    def add_job(self, filename, path, target, profile, job_id=None, estimate=None, filament=None, *, email=None):
+    def prepared_model(self, job_id):
+        row = self.connection.execute("SELECT manifest FROM prepared_models WHERE job_id=?", (job_id,)).fetchone()
+        return PreparedModel.decode(row[0]) if row else None
+
+    def add_job(self, filename, path, target, profile, job_id=None, estimate=None, filament=None, *,
+                email=None, prepared=None):
         name = stl_name(filename)
         if profile not in NATIVE_PROFILES:
             raise ValueError("Choose an onboard print profile")
         if not target and not path:
             raise ValueError("A printer-stored model requires a specific printer")
+        if prepared is not None and (not path or not prepared.profiles or any(
+                choice.name != profile or (target and choice.printer != target) for choice in prepared.profiles)):
+            raise ValueError("Prepared model does not match the requested printer and profile")
         job_id = job_id or uuid4().hex
         recipient = validate_address(email) if email is not None else None
         with self.write():
@@ -169,6 +178,8 @@ class Store:
                 INSERT INTO jobs (id,filename,local_path,target,profile,position,estimate,filament)
                 VALUES (?,?,?,?,?,?,?,?)
                 """, (job_id, name, str(path or ""), target, profile, position, estimate, filament))
+            if prepared is not None:
+                self.connection.execute("INSERT INTO prepared_models VALUES (?,?)", (job_id, prepared.encode()))
             if recipient:
                 self.outbox.subscribe(job_id, recipient)
         return self.job(job_id)

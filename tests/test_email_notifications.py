@@ -151,7 +151,8 @@ class OutboxTest(unittest.TestCase):
             self.assertEqual(store.job("old").filename, "previous.stl")
             self.assertEqual(store.outbox.job_states(), {})
             self.job(store)
-        selected = maintenance.rollback_databases({"schema": 1, "schemas": schemas}, {str(relative): 2})
+        selected = maintenance.rollback_databases(
+            {"schema": 1, "schemas": schemas}, {str(relative): migrations.SCHEMA_VERSION})
         maintenance.restore_databases(backup, data, selected)
         with closing(sqlite3.connect(database)) as db:
             self.assertEqual(migrations.schema_version(db), 1)
@@ -262,9 +263,11 @@ class EmailGuiTest(unittest.TestCase):
         from PyQt5.QtCore import QLockFile, QPoint, QTimer
         from PyQt5.QtWidgets import QDialog, QInputDialog, QMessageBox, QPushButton, QScrollArea, QTabWidget
         from polarprintstation.app import Window
+        from polarprintstation.commissioning import demo_commissioning
         from polarprintstation.email_ui import EmailSettingsDialog
         from polarprintstation.maintenance_password import MASTER_PASSWORD, PASSWORD_FLAG, encode_password
         from polarprintstation.mesh import Mesh
+        from polarprintstation.printers import Printer, Snapshot
         application = styled_application(self)
         with TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CONFIG_HOME=directory):
             path = Path(directory)
@@ -315,6 +318,10 @@ class EmailGuiTest(unittest.TestCase):
                 self.assertTrue(window.email_settings.isVisible())
                 self.assertTrue(window.rail.rect().contains(window.email_settings.mapTo(window.rail, QPoint())))
                 window.store.outbox.configure(SETTINGS)
+                printer = Printer("fixture", "Fixture printer", "192.168.10.101", "P3D00001")
+                verified = demo_commissioning(printer.serial, "17.10.11")
+                window.views[printer.id] = Snapshot(
+                    printer, serial=printer.serial, firmware=verified.firmware, commissioning=verified)
                 window._show(1)
                 application.processEvents()
                 opt_in = window.prep.email
@@ -325,7 +332,6 @@ class EmailGuiTest(unittest.TestCase):
                 opt_in.address.setText("bad value")
                 window.prep.model = Mesh((((0, 0, 0), (1, 0, 0), (0, 1, 0)),))
                 window.prep.stem = "part"
-                window.prep.profile.addItem("200 Center")
                 window.prep.stage_model()
                 self.assertEqual(window.store.jobs(), [])
                 opt_in.address.setText(ADDRESS)

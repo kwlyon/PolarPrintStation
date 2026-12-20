@@ -34,6 +34,7 @@ from .mail_transport import SecretFile
 from .maintenance_check import BUSY_JOBS
 from .maintenance_password import PASSWORD_FLAG, accepts_password, encode_password
 from .mesh import read_mesh, staged_name, write_stl
+from .model_profiles import checked_upload, native_profiles
 from .preparation import Preparation
 from .printers import Printer, PrinterWorker, Snapshot, validate_action
 from .protocol import ACTIVE
@@ -592,7 +593,7 @@ class Window(QMainWindow):
                                  (view.commissioning.diameter or 0) if view.commissioning else 0,
                                  (view.commissioning.height or 0) if view.commissioning else 0,
                                  view.printer.profile,
-                                 view.commissioning.profiles if view.commissioning else ()))
+                                 native_profiles(view)))
             for view in self.views.values() if view.printer.enabled])
 
     def _render(self):
@@ -669,6 +670,7 @@ class Window(QMainWindow):
                     QMessageBox.warning(self, "Enter maintenance", "Incorrect Maintenance password.")
                     return
         self.maintenance = not self.maintenance
+        self.prep.set_maintenance(self.maintenance)
         self._mode_label()
         self.manage.setVisible(self.maintenance)
         self.change_password.setVisible(self.maintenance)
@@ -1031,8 +1033,8 @@ class Window(QMainWindow):
         if self.email_delivery is not None:
             self.email_delivery.cancel_removed()
 
-    def _add_staged(self, path, target, profile, job_id, *, email=None):
-        self.store.add_job(path.name, path, target, profile, job_id, email=email)
+    def _add_staged(self, path, target, profile, job_id, *, email=None, prepared=None):
+        self.store.add_job(path.name, path, target, profile, job_id, email=email, prepared=prepared)
         self._jobs_changed()
         self.notice(f"Queued {path.name}")
         self._show(2)
@@ -1139,10 +1141,16 @@ class Window(QMainWindow):
             if job.local_path:
                 job_id = uuid4().hex
                 path = self.jobs_dir / staged_name(Path(job.filename).stem.split("-", 1)[-1], job_id)
+                prepared = self.store.prepared_model(job.id)
                 def stage():
-                    write_stl(path, read_mesh(job.local_path))
+                    if prepared is not None:
+                        with checked_upload(job.local_path, prepared, self.jobs_dir) as directory:
+                            (Path(directory) / job.filename).replace(path)
+                    else:
+                        write_stl(path, read_mesh(job.local_path))
                     return path
-                self.background(stage, lambda output: self._add_staged(output, job.target, job.profile, job_id),
+                self.background(stage, lambda output: self._add_staged(
+                    output, job.target, job.profile, job_id, prepared=prepared),
                                 "Preparing retry")
             else:
                 self.store.add_job(job.filename, None, job.target, job.profile)
@@ -1181,12 +1189,15 @@ class Window(QMainWindow):
             QMessageBox.information(self, "Print queue", self.start_reasons.toPlainText())
             return
         if job.local_path:
+            prepared = self.store.prepared_model(job.id)
             volumes = [(key, self.views[key].commissioning.diameter, self.views[key].commissioning.height)
                        for key in candidates]
             def check():
                 path = Path(job.local_path).resolve()
                 if not path.is_relative_to(self.jobs_dir.resolve()):
                     raise ValueError("Queued model must be stored inside this station's models directory")
+                if prepared is not None:
+                    prepared.verify(path)
                 mesh = read_mesh(path)
                 for key, diameter, height in volumes:
                     try:
@@ -1219,10 +1230,20 @@ class Window(QMainWindow):
                          "Verify at the printer that it is idle before overriding this progress label for one job.")
         if QMessageBox.question(self, title, question,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            try:
-                self.dispatch.begin(job, key, override=override, maintenance=self.maintenance)
-            except (RuntimeError, ValueError) as error:
-                self.notice(str(error))
+            def begin(snapshot_dir=None):
+                try:
+                    self.dispatch.begin(job, key, override=override, maintenance=self.maintenance,
+                                        snapshot_dir=snapshot_dir)
+                except (RuntimeError, ValueError) as error:
+                    if snapshot_dir is not None:
+                        snapshot_dir.cleanup()
+                    self.notice(str(error))
+            prepared = self.store.prepared_model(job.id)
+            if prepared is not None:
+                self.background(lambda: checked_upload(job.local_path, prepared, self.jobs_dir), begin,
+                                "Verifying queued model for upload")
+            else:
+                begin()
 
     def _check_for_updates(self):
         if not self.maintenance or self.updates is None:

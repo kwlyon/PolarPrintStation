@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.6+pi.3 — Raspberry Pi hardware test
+
+- Separate the onboard printer profile from the support mode. Commission and verify None, Build Plate Only, and Everywhere for each of the four 17.10.11 base profiles. Existing Build Plate Only jobs and approvals keep their meaning.
+- Restore managed desktop, menu, and autostart launch commands on first live startup after the update. Preserve entry customizations and keep the temporary wrapper available through rollback.
+- Document the offline overlay partition provisioning method and the operator's Polar1 retrieval results. Supervised printing remains a separate check.
+
 ## 0.4.6+pi.2 — Raspberry Pi hardware test
 
 - Add opt-in onboard support presets for commissioned 17.10.11 printers. One-time provisioning on each printer preserves the stock presets. The station checks the approved preset again before print start.
